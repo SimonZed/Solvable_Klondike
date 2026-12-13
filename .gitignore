@@ -1,0 +1,5 @@
+/target
+/data/klondike_coach.json
+/data/*.log
+__pycache__/
+*.pyc
