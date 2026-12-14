@@ -1423,9 +1423,9 @@ fn paint_card_face(painter: &egui::Painter, rect: Rect, card: u8, p: &Palette, o
     );
     painter.rect_filled(shadow, CornerRadius::same(radius), Color32::from_black_alpha(38));
     let stroke = if outline {
-        Stroke::new(2.2, p.gold)
+        Stroke::new(2.2_f32, p.gold)
     } else {
-        Stroke::new(1.0, Color32::from_rgb(0xd8, 0xcd, 0xb8))
+        Stroke::new(1.0_f32, Color32::from_rgb(0xd8, 0xcd, 0xb8))
     };
     painter.rect(
         rect,
@@ -1481,9 +1481,9 @@ fn paint_card_back(painter: &egui::Painter, rect: Rect, p: &Palette, outline: bo
     );
     painter.rect_filled(shadow, CornerRadius::same(radius), Color32::from_black_alpha(38));
     let stroke = if outline {
-        Stroke::new(2.2, p.gold)
+        Stroke::new(2.2_f32, p.gold)
     } else {
-        Stroke::new(1.0, p.card_back_line)
+        Stroke::new(1.0_f32, p.card_back_line)
     };
     painter.rect(
         rect,
@@ -1496,7 +1496,7 @@ fn paint_card_back(painter: &egui::Painter, rect: Rect, p: &Palette, outline: bo
     painter.rect_stroke(
         inset,
         CornerRadius::same(radius),
-        Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 255, 255, 50)),
+        Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 50)),
         StrokeKind::Inside,
     );
     let step = (rect.width() * 0.16).max(4.0);
@@ -1510,7 +1510,7 @@ fn paint_card_back(painter: &egui::Painter, rect: Rect, p: &Palette, outline: bo
                     inset.top() + (inset.height() - (inset.right() - x)).clamp(0.0, inset.height()),
                 ),
             ],
-            Stroke::new(0.7, Color32::from_rgba_unmultiplied(255, 255, 255, 32)),
+            Stroke::new(0.7_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 32)),
         );
         x += step;
     }
@@ -1521,13 +1521,13 @@ fn paint_card_back(painter: &egui::Painter, rect: Rect, p: &Palette, outline: bo
     );
 }
 
-fn paint_empty_slot(painter: &egui::Painter, rect: Rect, p: &Palette, symbol: Option<&str>) {
+fn paint_empty_slot(painter: &egui::Painter, rect: Rect, _p: &Palette, symbol: Option<&str>) {
     let radius = (rect.width() * 0.08).clamp(4.0, 9.0) as u8;
     painter.rect(
         rect,
         CornerRadius::same(radius),
         Color32::from_rgba_unmultiplied(0, 0, 0, 12),
-        Stroke::new(1.0, Color32::from_rgba_unmultiplied(190, 205, 190, 80)),
+        Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(190, 205, 190, 80)),
         StrokeKind::Inside,
     );
     if let Some(symbol) = symbol {
@@ -1617,7 +1617,7 @@ fn paint_board(
                 behind,
                 CornerRadius::same(6),
                 p.card,
-                Stroke::new(1.0, Color32::from_rgb(0xd8, 0xcd, 0xb8)),
+                Stroke::new(1.0_f32, Color32::from_rgb(0xd8, 0xcd, 0xb8)),
                 StrokeKind::Inside,
             );
         }
@@ -1691,7 +1691,7 @@ fn paint_board(
                 painter.rect_stroke(
                     glow,
                     CornerRadius::same(7),
-                    Stroke::new(2.0, Color32::from_rgba_unmultiplied(201, 154, 69, 140)),
+                    Stroke::new(2.0_f32, Color32::from_rgba_unmultiplied(201, 154, 69, 140)),
                     StrokeKind::Outside,
                 );
             }
@@ -1779,7 +1779,7 @@ fn button(ui: &mut Ui, text: &str, primary: bool, p: &Palette, height: f32) -> e
                 .strong(),
         )
         .fill(fill)
-        .stroke(Stroke::new(1.0, stroke))
+        .stroke(Stroke::new(1.0_f32, stroke))
         .corner_radius(theme::RADIUS_XS)
         .min_size(Vec2::new(0.0, height)),
     )
@@ -1801,7 +1801,7 @@ fn quiet_button(
     ui.add(
         egui::Button::new(RichText::new(text).font(theme::sans(12.5)).color(fg))
             .fill(fill)
-            .stroke(Stroke::new(1.0, p.line_strong))
+            .stroke(Stroke::new(1.0_f32, p.line_strong))
             .corner_radius(theme::RADIUS_XS)
             .min_size(Vec2::new(0.0, height)),
     )
@@ -1817,7 +1817,7 @@ fn ghost_button(ui: &mut Ui, text: &str, p: &Palette, height: f32) -> egui::Resp
         )
         .fill(Color32::from_rgba_unmultiplied(255, 255, 255, 18))
         .stroke(Stroke::new(
-            1.0,
+            1.0_f32,
             Color32::from_rgba_unmultiplied(239, 217, 167, 100),
         ))
         .corner_radius(theme::RADIUS_XS)
@@ -1828,7 +1828,7 @@ fn ghost_button(ui: &mut Ui, text: &str, p: &Palette, height: f32) -> egui::Resp
 fn paper_frame(p: &Palette) -> Frame {
     Frame::new()
         .fill(p.paper)
-        .stroke(Stroke::new(1.0, p.line))
+        .stroke(Stroke::new(1.0_f32, p.line))
         .corner_radius(theme::RADIUS)
         .inner_margin(Margin::same(16))
 }
@@ -1837,7 +1837,7 @@ fn card_tag(ui: &mut Ui, card: u8, p: &Palette) {
     let color = if cards::is_red(card) { p.red } else { p.ink };
     Frame::new()
         .fill(p.paper2)
-        .stroke(Stroke::new(1.0, p.line))
+        .stroke(Stroke::new(1.0_f32, p.line))
         .corner_radius(5)
         .inner_margin(Margin::symmetric(6, 1))
         .show(ui, |ui| {
@@ -1888,7 +1888,7 @@ impl KlondikeApp {
                 mark,
                 CornerRadius::same(12),
                 Color32::from_black_alpha(35),
-                Stroke::new(1.0, Color32::from_rgba_unmultiplied(239, 217, 167, 140)),
+                Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(239, 217, 167, 140)),
                 StrokeKind::Inside,
             );
             ui.painter().text(
@@ -2093,7 +2093,7 @@ impl KlondikeApp {
                 Pos2::new(footer.left(), footer.top() - 10.0),
                 Pos2::new(footer.right(), footer.top() - 10.0),
             ],
-            Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 255, 255, 24)),
+            Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 24)),
         );
         let metrics_rect = Rect::from_min_size(
             footer.min,
@@ -2297,7 +2297,7 @@ impl KlondikeApp {
                 ] {
                     Frame::new()
                         .fill(p.paper2)
-                        .stroke(Stroke::new(1.0, p.line))
+                        .stroke(Stroke::new(1.0_f32, p.line))
                         .corner_radius(5)
                         .inner_margin(Margin::symmetric(6, 2))
                         .show(ui, |ui| {
@@ -2358,7 +2358,7 @@ impl KlondikeApp {
                         rect.center(),
                         25.0,
                         p.paper2,
-                        Stroke::new(1.5, p.gold),
+                        Stroke::new(1.5_f32, p.gold),
                     );
                     ui.painter().text(
                         rect.center() - Vec2::new(0.0, 5.0),
@@ -2420,7 +2420,7 @@ impl KlondikeApp {
                         )
                         .fill(if active { p.paper2 } else { p.paper })
                         .stroke(Stroke::new(
-                            1.0,
+                            1.0_f32,
                             if active { p.gold } else { p.line },
                         ))
                         .corner_radius(7),
@@ -2461,7 +2461,7 @@ impl KlondikeApp {
         for (index, point) in plan.iter().enumerate() {
             Frame::new()
                 .fill(p.paper2)
-                .stroke(Stroke::new(1.0, p.line))
+                .stroke(Stroke::new(1.0_f32, p.line))
                 .corner_radius(9)
                 .inner_margin(Margin::symmetric(10, 8))
                 .show(ui, |ui| {
@@ -2529,7 +2529,7 @@ impl KlondikeApp {
                             .strong(),
                     )
                     .fill(fill)
-                    .stroke(Stroke::new(1.0, p.line_strong))
+                    .stroke(Stroke::new(1.0_f32, p.line_strong))
                     .corner_radius(7),
                 );
                 if response.clicked() {
@@ -2540,7 +2540,7 @@ impl KlondikeApp {
         ui.add_space(5.0);
         Frame::new()
             .fill(if hint.is_some() { p.amber_soft } else { p.paper2 })
-            .stroke(Stroke::new(1.0, p.line))
+            .stroke(Stroke::new(1.0_f32, p.line))
             .corner_radius(8)
             .inner_margin(Margin::symmetric(10, 8))
             .show(ui, |ui| {
@@ -2573,7 +2573,7 @@ impl KlondikeApp {
                                 .color(p.ink),
                         )
                         .fill(p.paper2)
-                        .stroke(Stroke::new(1.0, p.line))
+                        .stroke(Stroke::new(1.0_f32, p.line))
                         .corner_radius(6),
                     )
                     .clicked()
@@ -2611,7 +2611,7 @@ impl KlondikeApp {
                                 .color(p.ink),
                         )
                         .fill(p.paper2)
-                        .stroke(Stroke::new(1.0, p.line))
+                        .stroke(Stroke::new(1.0_f32, p.line))
                         .corner_radius(5),
                     )
                     .clicked()
@@ -2846,7 +2846,7 @@ impl KlondikeApp {
 fn chip(ui: &mut Ui, text: &str, fg: Color32, bg: Color32, line: Color32, _p: &Palette) {
     Frame::new()
         .fill(bg)
-        .stroke(Stroke::new(1.0, line))
+        .stroke(Stroke::new(1.0_f32, line))
         .corner_radius(20)
         .inner_margin(Margin::symmetric(12, 5))
         .show(ui, |ui| {
@@ -2867,7 +2867,7 @@ fn meta_cell(ui: &mut Ui, label: &str, value: &str, p: &Palette) {
 fn mini_stat(ui: &mut Ui, label: &str, value: &str, p: &Palette) {
     Frame::new()
         .fill(p.paper2)
-        .stroke(Stroke::new(1.0, p.line))
+        .stroke(Stroke::new(1.0_f32, p.line))
         .corner_radius(8)
         .inner_margin(Margin::symmetric(8, 6))
         .show(ui, |ui| {
@@ -3103,7 +3103,7 @@ impl KlondikeApp {
     fn modal_frame(p: &Palette) -> Frame {
         Frame::new()
             .fill(p.paper)
-            .stroke(Stroke::new(1.0, p.line))
+            .stroke(Stroke::new(1.0_f32, p.line))
             .corner_radius(theme::RADIUS)
             .inner_margin(Margin::same(22))
     }
@@ -3124,7 +3124,7 @@ impl KlondikeApp {
                             RichText::new("✕").font(theme::sans(15.0)).color(p.muted),
                         )
                         .fill(p.paper2)
-                        .stroke(Stroke::new(1.0, p.line))
+                        .stroke(Stroke::new(1.0_f32, p.line))
                         .corner_radius(16)
                         .min_size(Vec2::new(32.0, 32.0)),
                     )
@@ -3184,7 +3184,7 @@ impl KlondikeApp {
                                 )
                                 .fill(if active { p.paper2 } else { p.paper })
                                 .stroke(Stroke::new(
-                                    1.0,
+                                    1.0_f32,
                                     if active { p.gold } else { p.line },
                                 ))
                                 .corner_radius(8)
@@ -3246,7 +3246,7 @@ impl KlondikeApp {
                                                 .strong(),
                                         )
                                         .fill(if active { p.gold } else { p.paper2 })
-                                        .stroke(Stroke::new(1.0, p.line_strong))
+                                        .stroke(Stroke::new(1.0_f32, p.line_strong))
                                         .corner_radius(7)
                                         .min_size(Vec2::new(90.0, 28.0)),
                                     )
@@ -3305,7 +3305,7 @@ impl KlondikeApp {
                                                 .color(if active { p.ink } else { p.muted }),
                                         )
                                         .fill(if active { p.amber_soft } else { p.paper2 })
-                                        .stroke(Stroke::new(1.0, p.line_strong))
+                                        .stroke(Stroke::new(1.0_f32, p.line_strong))
                                         .corner_radius(7)
                                         .min_size(Vec2::new(82.0, 28.0)),
                                     )
@@ -3336,7 +3336,7 @@ impl KlondikeApp {
                                                 .color(if active { p.ink } else { p.muted }),
                                         )
                                         .fill(if active { p.amber_soft } else { p.paper2 })
-                                        .stroke(Stroke::new(1.0, p.line_strong))
+                                        .stroke(Stroke::new(1.0_f32, p.line_strong))
                                         .corner_radius(7)
                                         .min_size(Vec2::new(82.0, 28.0)),
                                     )
@@ -3482,7 +3482,7 @@ impl KlondikeApp {
                 if let Some((text, count)) = common {
                     Frame::new()
                         .fill(p.amber_soft)
-                        .stroke(Stroke::new(1.0, p.line))
+                        .stroke(Stroke::new(1.0_f32, p.line))
                         .corner_radius(8)
                         .inner_margin(Margin::symmetric(10, 7))
                         .show(ui, |ui| {
@@ -3502,7 +3502,7 @@ impl KlondikeApp {
                         for record in recent.iter().rev().take(12) {
                             Frame::new()
                                 .fill(p.paper2)
-                                .stroke(Stroke::new(1.0, p.line))
+                                .stroke(Stroke::new(1.0_f32, p.line))
                                 .corner_radius(6)
                                 .inner_margin(Margin::symmetric(8, 5))
                                 .show(ui, |ui| {
@@ -3608,7 +3608,7 @@ impl KlondikeApp {
                                 )
                                 .fill(fill)
                                 .stroke(Stroke::new(
-                                    1.0,
+                                    1.0_f32,
                                     if active { p.gold } else { p.line },
                                 ))
                                 .corner_radius(7)
@@ -3670,7 +3670,7 @@ impl KlondikeApp {
         ui.add_space(4.0);
         Frame::new()
             .fill(p.amber_soft)
-            .stroke(Stroke::new(1.0, p.line))
+            .stroke(Stroke::new(1.0_f32, p.line))
             .corner_radius(8)
             .inner_margin(Margin::symmetric(10, 8))
             .show(ui, |ui| {
@@ -3686,7 +3686,7 @@ impl KlondikeApp {
         for (q_index, question) in lesson.questions.iter().enumerate() {
             Frame::new()
                 .fill(p.paper2)
-                .stroke(Stroke::new(1.0, p.line))
+                .stroke(Stroke::new(1.0_f32, p.line))
                 .corner_radius(8)
                 .inner_margin(Margin::symmetric(10, 8))
                 .show(ui, |ui| {
@@ -3765,7 +3765,7 @@ impl KlondikeApp {
                     .strong(),
                 )
                 .fill(p.gold)
-                .stroke(Stroke::new(1.0, p.gold))
+                .stroke(Stroke::new(1.0_f32, p.gold))
                 .corner_radius(8)
                 .min_size(Vec2::new(0.0, 30.0)),
             );
@@ -3825,7 +3825,7 @@ impl KlondikeApp {
                     if ui
                         .add(egui::Button::new(RichText::new("Light felt").font(theme::sans(12.0)))
                             .fill(if !dark { p.paper2 } else { p.paper })
-                            .stroke(Stroke::new(1.0, if !dark { p.gold } else { p.line }))
+                            .stroke(Stroke::new(1.0_f32, if !dark { p.gold } else { p.line }))
                             .corner_radius(7)
                             .min_size(Vec2::new(120.0, 30.0)))
                         .clicked()
@@ -3836,7 +3836,7 @@ impl KlondikeApp {
                     if ui
                         .add(egui::Button::new(RichText::new("Dark felt").font(theme::sans(12.0)))
                             .fill(if dark { p.paper2 } else { p.paper })
-                            .stroke(Stroke::new(1.0, if dark { p.gold } else { p.line }))
+                            .stroke(Stroke::new(1.0_f32, if dark { p.gold } else { p.line }))
                             .corner_radius(7)
                             .min_size(Vec2::new(120.0, 30.0)))
                         .clicked()
@@ -3899,7 +3899,7 @@ impl KlondikeApp {
                                         .color(if active { p.ink } else { p.muted }),
                                 )
                                 .fill(if active { p.amber_soft } else { p.paper2 })
-                                .stroke(Stroke::new(1.0, p.line_strong))
+                                .stroke(Stroke::new(1.0_f32, p.line_strong))
                                 .corner_radius(7)
                                 .min_size(Vec2::new(80.0, 28.0)),
                             )
@@ -3923,7 +3923,7 @@ impl KlondikeApp {
                                         .color(if active { p.ink } else { p.muted }),
                                 )
                                 .fill(if active { p.amber_soft } else { p.paper2 })
-                                .stroke(Stroke::new(1.0, p.line))
+                                .stroke(Stroke::new(1.0_f32, p.line))
                                 .corner_radius(6)
                                 .min_size(Vec2::new(34.0, 28.0)),
                             )
@@ -3979,7 +3979,7 @@ impl KlondikeApp {
                                 .strong(),
                         )
                         .fill(p.danger_soft)
-                        .stroke(Stroke::new(1.0, p.danger))
+                        .stroke(Stroke::new(1.0_f32, p.danger))
                         .corner_radius(8)
                         .min_size(Vec2::new(0.0, 32.0)),
                     );
@@ -4029,7 +4029,7 @@ impl KlondikeApp {
                     ui.painter().circle_stroke(
                         circle.center(),
                         34.0,
-                        Stroke::new(2.0, p.gold),
+                        Stroke::new(2.0_f32, p.gold),
                     );
                     ui.painter().text(
                         circle.center(),
@@ -4083,7 +4083,7 @@ impl KlondikeApp {
         let total = walk.moves.len();
         Frame::new()
             .fill(p.paper2)
-            .stroke(Stroke::new(1.0, p.line))
+            .stroke(Stroke::new(1.0_f32, p.line))
             .corner_radius(10)
             .inner_margin(Margin::symmetric(12, 7))
             .show(ui, |ui| {
@@ -4101,7 +4101,7 @@ impl KlondikeApp {
                                     RichText::new("✕").font(theme::sans(13.0)).color(p.muted),
                                 )
                                 .fill(p.paper)
-                                .stroke(Stroke::new(1.0, p.line))
+                                .stroke(Stroke::new(1.0_f32, p.line))
                                 .corner_radius(6),
                             )
                             .clicked()
@@ -4117,7 +4117,7 @@ impl KlondikeApp {
                                     RichText::new("→").font(theme::sans(15.0)).color(p.ink),
                                 )
                                 .fill(p.paper)
-                                .stroke(Stroke::new(1.0, p.line))
+                                .stroke(Stroke::new(1.0_f32, p.line))
                                 .corner_radius(6),
                             );
                         if next.clicked() {
@@ -4132,7 +4132,7 @@ impl KlondikeApp {
                                         .color(Color32::from_rgb(0x1c, 0x24, 0x1f)),
                                 )
                                 .fill(p.gold)
-                                .stroke(Stroke::new(1.0, p.gold))
+                                .stroke(Stroke::new(1.0_f32, p.gold))
                                 .corner_radius(6),
                             )
                             .clicked()
@@ -4146,7 +4146,7 @@ impl KlondikeApp {
                                     RichText::new("←").font(theme::sans(15.0)).color(p.ink),
                                 )
                                 .fill(p.paper)
-                                .stroke(Stroke::new(1.0, p.line))
+                                .stroke(Stroke::new(1.0_f32, p.line))
                                 .corner_radius(6),
                             )
                             .clicked()
@@ -4247,7 +4247,7 @@ impl KlondikeApp {
                         };
                         Frame::new()
                             .fill(fill)
-                            .stroke(Stroke::new(1.0, line))
+                            .stroke(Stroke::new(1.0_f32, line))
                             .corner_radius(8)
                             .inner_margin(Margin::symmetric(12, 8))
                             .show(ui, |ui| {
@@ -4269,7 +4269,7 @@ fn level_card(ui: &mut Ui, level: u8, count: usize, selected: bool, p: &Palette)
         rect,
         CornerRadius::same(10),
         if selected { p.paper2 } else { p.paper },
-        Stroke::new(if selected { 2.0 } else { 1.0 }, if selected { p.gold } else { p.line }),
+        Stroke::new(if selected { 2.0 } else { 1.0_f32 }, if selected { p.gold } else { p.line }),
         StrokeKind::Inside,
     );
     ui.painter().text(
@@ -4310,7 +4310,7 @@ fn level_card(ui: &mut Ui, level: u8, count: usize, selected: bool, p: &Palette)
 fn stat_card(ui: &mut Ui, label: &str, value: &str, note: &str, p: &Palette) {
     Frame::new()
         .fill(p.paper2)
-        .stroke(Stroke::new(1.0, p.line))
+        .stroke(Stroke::new(1.0_f32, p.line))
         .corner_radius(10)
         .inner_margin(Margin::symmetric(10, 8))
         .show(ui, |ui| {
