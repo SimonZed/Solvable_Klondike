@@ -1607,7 +1607,7 @@ fn paint_board(
 
     // Waste.
     if let Some(card) = state.waste_top() {
-        let outline = matches!(hover, Some(Hit::Waste));
+        let outline = matches!(hover, Some(Hit::Waste)) || selected == Some(Selection::Waste);
         if state.waste.len() > 1 {
             let behind = Rect::from_min_size(
                 Pos2::new(layout.waste.left() - 5.0, layout.waste.top() + 2.0),
@@ -1631,7 +1631,8 @@ fn paint_board(
         let rect = layout.foundations[suit];
         match state.foundation_top(suit as u8) {
             Some(card) => {
-                let outline = matches!(hover, Some(Hit::Foundation(index)) if index == suit);
+                let outline = matches!(hover, Some(Hit::Foundation(index)) if index == suit)
+                    || selected == Some(Selection::Foundation(suit));
                 paint_card_face(painter, rect, card, p, outline);
                 painter.text(
                     Pos2::new(rect.right() - 5.0, rect.bottom() + 3.0),
