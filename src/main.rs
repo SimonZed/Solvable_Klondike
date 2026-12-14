@@ -114,6 +114,7 @@ enum Modal {
 enum Selection {
     Column { column: usize, count: usize },
     Waste,
+    Foundation(usize),
 }
 
 #[derive(Clone)]
@@ -180,6 +181,10 @@ struct Game {
     ended: Option<u64>,
     won: bool,
     recorded: bool,
+    /// Abandoned games are over for good: no undo, redo or hints.
+    abandoned: bool,
+    /// The player did something in this deal; leaving it then counts as a loss.
+    touched: bool,
     walkthrough_used: bool,
     check: CheckState,
     walkthrough: Option<Walkthrough>,
@@ -235,6 +240,8 @@ impl Game {
             ended: None,
             won: false,
             recorded: false,
+            abandoned: false,
+            touched: false,
             walkthrough_used: false,
             check: CheckState {
                 text: "Winnable".into(),
@@ -267,6 +274,7 @@ impl Game {
         }
         self.walkthrough = None;
         self.selected = None;
+        self.touched = true;
         let before = self.state.clone();
         let expected = self.solution.as_ref().and_then(|moves| moves.first()).copied();
         let after = apply(&before, &mv)?;
@@ -290,7 +298,9 @@ impl Game {
         let mut total_moves = 1usize;
         let mut auto_played = 0usize;
         let mut auto_moves: Vec<Move> = Vec::new();
-        if safe_autoplay {
+        // A card brought back from the foundation must stay on the tableau long
+        // enough to be used.
+        if safe_autoplay && !matches!(mv, Move::FoundationToColumn { .. }) {
             let (next, autos) = auto_play(&self.state);
             if !autos.is_empty() {
                 for auto in &autos {
@@ -314,6 +324,7 @@ impl Game {
             self.alert_history.extend(alerts.clone());
         }
         let journal_added = self.journal[journal_start..].to_vec();
+        let remaining = self.remaining_solution(mv, &auto_moves);
         let mut all_moves = vec![mv];
         all_moves.extend(auto_moves);
         self.history.push(HistoryEntry {
@@ -328,13 +339,21 @@ impl Game {
             text: description,
             alerts: alerts.clone(),
         });
-        self.solution = None;
-        self.hint = None;
-        self.check = CheckState {
-            text: "Checking…".into(),
-            ok: false,
-            busy: true,
+        self.check = if remaining.is_some() {
+            CheckState {
+                text: "Winnable".into(),
+                ok: true,
+                busy: false,
+            }
+        } else {
+            CheckState {
+                text: "Checking…".into(),
+                ok: false,
+                busy: true,
+            }
         };
+        self.solution = remaining;
+        self.hint = None;
         self.recompute();
         if self.state.is_won() {
             self.won = true;
@@ -353,7 +372,28 @@ impl Game {
         })
     }
 
+    /// What is left of the known solution after the player followed its next
+    /// move. It is replayed from the new position, so it is only kept when it
+    /// still wins, auto-played cards included.
+    fn remaining_solution(&self, mv: Move, autos: &[Move]) -> Option<Vec<Move>> {
+        let mut rest = self.solution.as_ref()?.clone();
+        if rest.first() != Some(&mv) {
+            return None;
+        }
+        rest.remove(0);
+        for auto in autos {
+            if let Some(at) = rest.iter().position(|next| next == auto) {
+                rest.remove(at);
+            }
+        }
+        replay(&self.state, &rest).ok()?;
+        Some(rest)
+    }
+
     fn undo(&mut self) -> bool {
+        if self.abandoned {
+            return false;
+        }
         let Some(entry) = self.history.pop() else {
             return false;
         };
@@ -377,6 +417,9 @@ impl Game {
     }
 
     fn redo(&mut self) -> bool {
+        if self.abandoned {
+            return false;
+        }
         let Some(entry) = self.redo.pop() else {
             return false;
         };
@@ -385,12 +428,23 @@ impl Game {
         self.history.push(entry);
         self.solution = None;
         self.hint = None;
+        self.selected = None;
+        self.walkthrough = None;
         self.check = CheckState {
             text: "Not checked".into(),
             ok: false,
             busy: false,
         };
         self.recompute();
+        if self.state.is_won() {
+            self.won = true;
+            self.ended = Some(self.elapsed());
+            self.check = CheckState {
+                text: "Won".into(),
+                ok: true,
+                busy: false,
+            };
+        }
         true
     }
 
@@ -425,6 +479,7 @@ impl Game {
             return;
         }
         self.walkthrough_used = true;
+        self.touched = true;
         self.selected = None;
         self.walkthrough = Some(Walkthrough { moves, index: 0 });
     }
@@ -453,6 +508,8 @@ impl Game {
         self.state = after;
         self.solution = None;
         self.hint = None;
+        // The redo stack belongs to the line of play this step just left.
+        self.redo.clear();
         self.history.push(HistoryEntry {
             before,
             after: self.state.clone(),
@@ -479,6 +536,11 @@ impl Game {
     }
 
     fn walk_prev(&mut self) -> bool {
+        // Never step back past the position the walkthrough started from: the
+        // remaining moves would no longer match the board.
+        if self.walkthrough.as_ref().map_or(true, |walk| walk.index == 0) {
+            return false;
+        }
         if self.undo() {
             if let Some(walk) = &mut self.walkthrough {
                 walk.index = walk.index.saturating_sub(1);
@@ -522,7 +584,7 @@ impl SolveWants {
 }
 
 struct SolveJob {
-    rx: Receiver<(u64, SolveResult)>,
+    rx: Receiver<(State, SolveResult)>,
     wants: SolveWants,
 }
 
@@ -602,7 +664,8 @@ impl KlondikeApp {
             pending_deal: None,
             solve_job: None,
             queued: SolveWants::default(),
-            pool_cursor: 0,
+            // A random start, so each launch does not deal the same cards.
+            pool_cursor: (new_random_seed() >> 32) as usize,
             toasts: Vec::new(),
             lesson_open: None,
             lesson_answers: Vec::new(),
@@ -662,13 +725,14 @@ impl KlondikeApp {
 
     fn begin_game(&mut self, item: PoolItem, state: State) {
         if let Some(old) = &mut self.game {
-            if !old.recorded && !old.won && old.ended.is_none() {
+            if old.touched && !old.recorded && !old.won && old.ended.is_none() {
                 old.recorded = true;
                 let label = old.label.clone();
+                let alerts = old.alert_history.clone();
                 let (level, seconds, hints, errors) =
                     (old.level, old.elapsed(), old.hints, old.errors);
                 self.profile
-                    .record(false, level, seconds, hints, errors, label, &[]);
+                    .record(false, level, seconds, hints, errors, label, &alerts);
             }
         }
         let Some(game) = Game::new(&item, state) else {
@@ -749,7 +813,6 @@ impl KlondikeApp {
             return;
         }
         let state = game.state.clone();
-        let key = state.canonical_key();
         let (tx, rx) = mpsc::channel();
         thread::spawn(move || {
             let result = solve(
@@ -759,7 +822,7 @@ impl KlondikeApp {
                     max_ms: 2_400,
                 },
             );
-            let _ = tx.send((key, result));
+            let _ = tx.send((state, result));
         });
         self.solve_job = Some(SolveJob { rx, wants });
     }
@@ -769,10 +832,10 @@ impl KlondikeApp {
             return;
         };
         match job.rx.try_recv() {
-            Ok((key, result)) => {
+            Ok((state, result)) => {
                 let wants = job.wants;
                 self.solve_job = None;
-                self.apply_solve(key, result, wants);
+                self.apply_solve(state, result, wants);
                 if self.queued.any() && self.solve_job.is_none() {
                     let wants = std::mem::take(&mut self.queued);
                     self.request_solve(wants);
@@ -785,20 +848,29 @@ impl KlondikeApp {
         }
     }
 
-    fn apply_solve(&mut self, key: u64, result: SolveResult, wants: SolveWants) {
+    fn apply_solve(&mut self, solved: State, result: SolveResult, wants: SolveWants) {
         let mut toast_text: Option<String> = None;
         let Some(game) = &mut self.game else {
             return;
         };
-        if game.state.canonical_key() != key {
+        // Compare the positions themselves: the solver's moves name columns, so
+        // a position with two columns swapped is not good enough.
+        if game.state != solved {
             return;
         }
-        let has_solution = result.solution.is_some();
-        let solution = result.solution.filter(|moves| {
-            replay(&game.state, moves).is_ok()
-        });
-        let has_solution = has_solution && solution.is_some();
-        if solution.is_some() {
+        // A search that runs out of budget does not erase a solution already
+        // known for this position, such as the verified one of a fresh deal.
+        let known = game
+            .solution
+            .clone()
+            .or_else(|| (game.state == game.initial).then(|| game.verified.clone()));
+        let solution = result
+            .solution
+            .into_iter()
+            .chain(known)
+            .find(|moves| replay(&game.state, moves).is_ok());
+        let has_solution = solution.is_some();
+        if has_solution {
             game.solution = solution.clone();
             game.check = CheckState {
                 text: "Winnable".into(),
@@ -865,10 +937,11 @@ impl KlondikeApp {
         let Some(game) = &mut self.game else {
             return;
         };
-        if game.won {
+        if game.won || game.ended.is_some() {
             return;
         }
         game.hints += 1;
+        game.touched = true;
         if let Some(solution) = &game.solution {
             let hint = coach::build_hint(&game.state, Some(solution), level, &game.analysis);
             game.hint = Some(HintState { level, hint });
@@ -970,13 +1043,18 @@ impl KlondikeApp {
         if !game.recorded {
             game.recorded = true;
             let label = game.label.clone();
+            let alerts = game.alert_history.clone();
             let (level, seconds, hints, errors) =
                 (game.level, game.elapsed(), game.hints, game.errors);
             self.profile
-                .record(false, level, seconds, hints, errors, label, &[]);
+                .record(false, level, seconds, hints, errors, label, &alerts);
         }
         game.ended = Some(game.elapsed());
         game.won = false;
+        game.abandoned = true;
+        game.selected = None;
+        game.walkthrough = None;
+        self.walk_playing = false;
         self.modal = Modal::NewDeal;
         self.new_deal_error = None;
     }
@@ -1042,6 +1120,15 @@ impl KlondikeApp {
                         } else {
                             self.toast("The foundation does not accept that card.", ToastKind::Info);
                         }
+                    } else if sel == Selection::Foundation(suit) {
+                        if let Some(g) = &mut self.game {
+                            g.selected = None;
+                        }
+                    }
+                } else if state.foundations[suit] > 0 {
+                    // Standard Klondike allows a card to come back down.
+                    if let Some(g) = &mut self.game {
+                        g.selected = Some(Selection::Foundation(suit));
                     }
                 }
             }
@@ -1112,6 +1199,7 @@ impl KlondikeApp {
         };
         let mv = match sel {
             Selection::Waste => Move::WasteToColumn(dest),
+            Selection::Foundation(suit) => Move::FoundationToColumn { suit, dest },
             Selection::Column { column, count } => Move::ColumnToColumn {
                 src: column,
                 count,
@@ -1196,7 +1284,6 @@ struct BoardLayout {
     columns: Vec<ColumnGeom>,
     card_w: f32,
     card_h: f32,
-    card_area: Rect,
 }
 
 impl BoardLayout {
@@ -1241,7 +1328,12 @@ impl BoardLayout {
                 + card_h;
             needed = needed.max(h);
         }
-        let scale = if needed > avail { (avail / needed).clamp(0.22, 1.0) } else { 1.0 };
+        // Only the offsets shrink; the last card of a column keeps its height.
+        let scale = if needed > avail {
+            ((avail - card_h) / (needed - card_h)).clamp(0.22, 1.0)
+        } else {
+            1.0
+        };
         let down_off = (card_h * 0.18).max(5.0) * scale;
         let up_off = (card_h * 0.27).max(7.0) * scale;
 
@@ -1276,10 +1368,6 @@ impl BoardLayout {
             columns,
             card_w,
             card_h,
-            card_area: Rect::from_min_max(
-                Pos2::new(inner.left(), tableau_top - 8.0),
-                inner.right_bottom(),
-            ),
         }
     }
 
@@ -1321,9 +1409,6 @@ impl BoardLayout {
 /// Which card or pile sits under the pointer, if any.
 fn hover_hit(layout: &BoardLayout, state: &State, pos: Option<Pos2>) -> Option<Hit> {
     let pos = pos?;
-    if !layout.card_area.contains(pos) {
-        return None;
-    }
     match layout.hit(state, pos) {
         Hit::None => None,
         hit => Some(hit),
@@ -1592,7 +1677,7 @@ fn paint_board(
             let outline = if let Some((start, _)) = selected_range {
                 card_index >= start
             } else {
-                matches!(hover, Some(Hit::Column { column, index }) if column == index && index == card_index && state.is_face_up(column, card_index))
+                matches!(hover, Some(Hit::Column { column, index: at }) if column == index && at == card_index && state.is_face_up(index, card_index))
             };
             if state.is_face_up(index, card_index) {
                 paint_card_face(painter, rect, card, p, outline);
@@ -1613,22 +1698,27 @@ fn paint_board(
         }
     }
 
-    // A dragged run follows the pointer.
-    if let Some((ghost_state, Selection::Column { column, count }, pointer)) = drag_ghost {
-        let Some(cards) = ghost_state.columns.get(column) else {
-            return;
+    // A dragged card or run follows the pointer.
+    if let Some((ghost_state, source, pointer)) = drag_ghost {
+        let dragged: Vec<u8> = match source {
+            Selection::Column { column, count } => ghost_state
+                .columns
+                .get(column)
+                .map(|cards| cards[cards.len().saturating_sub(count)..].to_vec())
+                .unwrap_or_default(),
+            Selection::Waste => ghost_state.waste_top().into_iter().collect(),
+            Selection::Foundation(suit) => {
+                ghost_state.foundation_top(suit as u8).into_iter().collect()
+            }
         };
-        let start = cards.len().saturating_sub(count);
-        let mut y = pointer.y - 18.0;
-        for (offset, &card) in cards[start..].iter().enumerate() {
+        let top = pointer.y - 18.0;
+        for (offset, &card) in dragged.iter().enumerate() {
             let rect = Rect::from_min_size(
-                Pos2::new(pointer.x - layout.card_w / 2.0, y + offset as f32 * 22.0),
+                Pos2::new(pointer.x - layout.card_w / 2.0, top + offset as f32 * 22.0),
                 Vec2::new(layout.card_w, layout.card_h),
             );
             paint_card_face(painter, rect, card, p, true);
         }
-        y += 0.0;
-        let _ = y;
     }
 }
 
@@ -1903,7 +1993,10 @@ impl KlondikeApp {
                             (Some(Selection::Waste), Hit::Waste) => true,
                             _ => false,
                         };
-                        if double_source {
+                        if hit == Hit::Stock {
+                            // Quick successive clicks on the stock each draw.
+                            self.handle_hit(hit);
+                        } else if double_source {
                             self.double_click(hit);
                         } else if game.selected.is_some() {
                             // The second click landed on a destination while a run
@@ -1915,14 +2008,14 @@ impl KlondikeApp {
                         }
                     }
                 } else if response.drag_started() {
-                    if let Some(pos) = response.interact_pointer_pos() {
+                    // The card under the press, not under the pointer once it
+                    // has moved far enough to count as a drag.
+                    let origin = ui
+                        .input(|input| input.pointer.press_origin())
+                        .or_else(|| response.interact_pointer_pos());
+                    if let Some(pos) = origin {
                         let hit = layout.hit(&game.state, pos);
-                        if let Hit::Column { column, index } = hit {
-                            let count = game.state.columns[column].len().saturating_sub(index);
-                            if game.state.movable_run(column, count) {
-                                self.select_run(column, index);
-                            }
-                        }
+                        self.start_drag(hit);
                     }
                 } else if response.drag_stopped() {
                     if let Some(pos) = response.interact_pointer_pos() {
@@ -2034,6 +2127,7 @@ impl KlondikeApp {
                     if let Some(game) = &mut self.game {
                         game.restart();
                     }
+                    self.walk_playing = false;
                     self.solve_job = None;
                     self.queued = SolveWants::default();
                 }
@@ -2043,35 +2137,76 @@ impl KlondikeApp {
                 let can_redo = self
                     .game
                     .as_ref()
-                    .map(|game| !game.redo.is_empty())
+                    .map(|game| !game.abandoned && !game.redo.is_empty())
                     .unwrap_or(false);
                 let can_undo = self
                     .game
                     .as_ref()
-                    .map(|game| !game.history.is_empty())
+                    .map(|game| !game.abandoned && !game.history.is_empty())
                     .unwrap_or(false);
                 if quiet_button(ui, "↷ Redo", can_redo, p, 29.0).clicked() && can_redo {
-                    if let Some(game) = &mut self.game {
-                        game.redo();
-                    }
-                    self.request_solve(SolveWants {
-                        refresh: true,
-                        ..Default::default()
-                    });
+                    self.redo_move();
                 }
                 if quiet_button(ui, "↶ Undo", can_undo, p, 29.0).clicked() && can_undo {
-                    if let Some(game) = &mut self.game {
-                        game.undo();
-                        game.walkthrough = None;
-                        self.walk_playing = false;
-                    }
-                    self.request_solve(SolveWants {
-                        refresh: true,
-                        ..Default::default()
-                    });
+                    self.undo_move();
                 }
             });
         });
+    }
+
+    fn undo_move(&mut self) {
+        let Some(game) = &mut self.game else {
+            return;
+        };
+        if !game.undo() {
+            return;
+        }
+        game.walkthrough = None;
+        self.walk_playing = false;
+        self.request_solve(SolveWants {
+            refresh: true,
+            ..Default::default()
+        });
+    }
+
+    fn redo_move(&mut self) {
+        let Some(game) = &mut self.game else {
+            return;
+        };
+        if !game.redo() {
+            return;
+        }
+        self.walk_playing = false;
+        if game.won {
+            self.handle_win();
+        } else {
+            self.request_solve(SolveWants {
+                refresh: true,
+                ..Default::default()
+            });
+        }
+    }
+
+    /// A drag only ever moves what was picked up: an earlier click selection
+    /// must not travel with a drag that started somewhere else.
+    fn start_drag(&mut self, hit: Hit) {
+        let Some(game) = &mut self.game else {
+            return;
+        };
+        game.selected = None;
+        if game.won || game.ended.is_some() {
+            return;
+        }
+        match hit {
+            Hit::Column { column, index } => self.select_run(column, index),
+            Hit::Waste if game.state.waste_top().is_some() => {
+                game.selected = Some(Selection::Waste);
+            }
+            Hit::Foundation(suit) if game.state.foundations[suit] > 0 => {
+                game.selected = Some(Selection::Foundation(suit));
+            }
+            _ => {}
+        }
     }
 
     fn selection_to_foundation(&mut self) {
@@ -2084,6 +2219,8 @@ impl KlondikeApp {
         let mv = match sel {
             Selection::Waste => Move::WasteToFoundation,
             Selection::Column { column, count } if count == 1 => Move::ColumnToFoundation(column),
+            // Dropped back where it came from.
+            Selection::Foundation(_) => return,
             _ => {
                 self.toast("Only the top card can go to a foundation.", ToastKind::Info);
                 return;
@@ -2441,17 +2578,17 @@ impl KlondikeApp {
                     )
                     .clicked()
                 {
-                    if let Some(game) = &mut self.game {
+                    if let Some(game) = self.game.as_mut().filter(|game| !game.won) {
                         game.check = CheckState {
                             text: "Checking…".into(),
                             ok: false,
                             busy: true,
                         };
+                        self.request_solve(SolveWants {
+                            check: true,
+                            ..Default::default()
+                        });
                     }
-                    self.request_solve(SolveWants {
-                        check: true,
-                        ..Default::default()
-                    });
                 }
             });
         });
@@ -2575,7 +2712,7 @@ impl KlondikeApp {
                 );
                 ui.painter().rect_filled(hidden_rect, CornerRadius::same(3), p.line_strong);
                 let visible = Rect::from_min_size(
-                    hidden_rect.min,
+                    hidden_rect.min + Vec2::new(hidden_rect.width() * hidden, 0.0),
                     Vec2::new(hidden_rect.width() * (1.0 - hidden), rect.height()),
                 );
                 ui.painter().rect_filled(visible, CornerRadius::same(3), p.gold);
@@ -4028,13 +4165,15 @@ impl KlondikeApp {
             return;
         }
         let (undo, redo, hint, new_deal, escape) = ctx.input_mut(|input| {
+            // egui ignores an extra Shift when matching, so Ctrl+Shift+Z has to
+            // be consumed before Ctrl+Z.
+            let redo_shift = input.consume_key(
+                egui::Modifiers::CTRL | egui::Modifiers::SHIFT,
+                egui::Key::Z,
+            );
             (
                 input.consume_key(egui::Modifiers::CTRL, egui::Key::Z),
-                input.consume_key(egui::Modifiers::CTRL, egui::Key::Y)
-                    || input.consume_key(
-                        egui::Modifiers::CTRL | egui::Modifiers::SHIFT,
-                        egui::Key::Z,
-                    ),
+                input.consume_key(egui::Modifiers::CTRL, egui::Key::Y) || redo_shift,
                 input.key_pressed(egui::Key::H),
                 input.key_pressed(egui::Key::N),
                 input.key_pressed(egui::Key::Escape),
@@ -4042,6 +4181,10 @@ impl KlondikeApp {
         });
         if escape {
             if self.modal != Modal::None {
+                if self.modal == Modal::NewDeal {
+                    // Same as Cancel: a deal still being checked is dropped.
+                    self.pending_deal = None;
+                }
                 self.modal = Modal::None;
             } else if let Some(game) = &mut self.game {
                 if game.walkthrough.is_some() {
@@ -4062,24 +4205,10 @@ impl KlondikeApp {
             return;
         }
         if undo {
-            if let Some(game) = &mut self.game {
-                game.undo();
-                game.walkthrough = None;
-                self.walk_playing = false;
-            }
-            self.request_solve(SolveWants {
-                refresh: true,
-                ..Default::default()
-            });
+            self.undo_move();
         }
         if redo {
-            if let Some(game) = &mut self.game {
-                game.redo();
-            }
-            self.request_solve(SolveWants {
-                refresh: true,
-                ..Default::default()
-            });
+            self.redo_move();
         }
         if hint {
             self.ask_hint(HintLevel::Medium);
@@ -4265,6 +4394,7 @@ impl eframe::App for KlondikeApp {
 
         if self.pending_deal.is_some()
             || self.solve_job.is_some()
+            || !self.toasts.is_empty()
             || self
                 .game
                 .as_ref()
@@ -4304,6 +4434,90 @@ mod board_tests {
 
     fn board_area() -> Rect {
         Rect::from_min_size(Pos2::ZERO, Vec2::new(900.0, 700.0))
+    }
+
+    fn game(state: State, solution: Vec<Move>) -> Game {
+        let deal = Deal::numbered(1, DRAW_ONE).unwrap().initial_state().unwrap();
+        let moves = solve(&deal, SolveConfig::default())
+            .solution
+            .expect("deal 1 is solvable");
+        let item = PoolItem {
+            number: 1,
+            draw: DRAW_ONE,
+            level: 1,
+            score: 1,
+            expanded: 1,
+            solution_length: moves.len() as u32,
+            solution: klondike_coach::moves::encode_solution(&moves),
+            source: String::new(),
+        };
+        // Start from a real deal, then swap in the position under test.
+        let mut game = Game::new(&item, deal).expect("the solution replays");
+        game.initial = state.clone();
+        game.state = state;
+        game.solution = Some(solution);
+        game
+    }
+
+    /// Everything is home except two Kings, one in each of two columns.
+    fn two_moves_from_winning() -> (State, Vec<Move>) {
+        let mut state = state_with(&[&[card(13, CLUBS)], &[card(13, DIAMONDS)]]);
+        state.foundations = [12, 12, 13, 13];
+        let moves = vec![Move::ColumnToFoundation(0), Move::ColumnToFoundation(1)];
+        (state, moves)
+    }
+
+    #[test]
+    fn redoing_the_winning_move_wins_again() {
+        let (state, moves) = two_moves_from_winning();
+        let mut game = game(state, moves.clone());
+        for mv in moves {
+            game.play(mv, false, false).expect("legal");
+        }
+        assert!(game.won);
+        assert!(game.undo());
+        assert!(!game.won);
+        assert!(game.redo());
+        assert!(game.won && game.ended.is_some());
+    }
+
+    #[test]
+    fn following_the_solution_keeps_the_position_winnable() {
+        let (state, moves) = two_moves_from_winning();
+        let mut game = game(state, moves.clone());
+        game.play(moves[0], false, false).expect("legal");
+        assert_eq!(game.solution.as_deref(), Some(&moves[1..]));
+        assert!(game.check.ok);
+    }
+
+    #[test]
+    fn a_walkthrough_cannot_step_back_past_its_start() {
+        let (state, moves) = two_moves_from_winning();
+        let mut game = game(state, moves.clone());
+        game.play(moves[0], false, false).expect("legal");
+        game.start_walkthrough(moves[1..].to_vec());
+        let start = game.state.clone();
+        assert!(!game.walk_prev());
+        assert_eq!(game.state, start);
+    }
+
+    #[test]
+    fn an_abandoned_game_cannot_be_resumed() {
+        let (state, moves) = two_moves_from_winning();
+        let mut game = game(state, moves.clone());
+        game.play(moves[0], false, false).expect("legal");
+        game.abandoned = true;
+        assert!(!game.undo());
+    }
+
+    #[test]
+    fn a_tall_column_stays_inside_the_board() {
+        let cards: Vec<Card> = (0..19).collect();
+        let state = state_with(&[&cards]);
+        let area = Rect::from_min_size(Pos2::ZERO, Vec2::new(900.0, 430.0));
+        let layout = BoardLayout::compute(area, &state, true);
+        let last = layout.columns[0].cards.last().unwrap();
+        assert!(last.bottom() <= area.bottom(), "{} > {}", last.bottom(), area.bottom());
     }
 
     #[test]

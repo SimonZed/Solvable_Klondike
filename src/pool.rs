@@ -104,7 +104,11 @@ impl Pool {
     pub fn load_or_default() -> Self {
         let path = pool_path();
         let mut pool = match fs::read_to_string(&path) {
-            Ok(text) => serde_json::from_str::<Pool>(&text).unwrap_or_default(),
+            Ok(text) => serde_json::from_str::<Pool>(&text).unwrap_or_else(|_| {
+                // Keep the unreadable file: the next save would overwrite it.
+                let _ = fs::copy(&path, path.with_extension("json.bak"));
+                Pool::default()
+            }),
             Err(_) => Pool::default(),
         };
         pool.items.retain(|item| item.verify());
@@ -267,8 +271,8 @@ pub fn start_worker(pool: Arc<Mutex<Pool>>) -> WorkerHandle {
                 max_ms: 4_000,
             };
             while !stop_thread.load(Ordering::Relaxed) {
-                // Pick the draw/level with the largest deficit.
-                let (draw, level) = {
+                // Pick the draw mode with the largest deficit.
+                let draw = {
                     let guard = pool_thread.lock().unwrap();
                     let mut best: Option<(u8, u8, isize)> = None;
                     for (draw_index, targets) in POOL_TARGETS.iter().enumerate() {
@@ -283,7 +287,7 @@ pub fn start_worker(pool: Arc<Mutex<Pool>>) -> WorkerHandle {
                         }
                     }
                     match best {
-                        Some((draw, level, _)) => (draw, level),
+                        Some((draw, _, _)) => draw,
                         None => break,
                     }
                 };
@@ -307,10 +311,7 @@ pub fn start_worker(pool: Arc<Mutex<Pool>>) -> WorkerHandle {
                     continue;
                 }
                 let difficulty = difficulty::score(&state, result.expanded, moves.len());
-                // Only keep the deal in the level it actually belongs to.
-                if difficulty.level != level {
-                    continue;
-                }
+                let level = difficulty.level;
                 let item = PoolItem {
                     number,
                     draw,
@@ -322,7 +323,11 @@ pub fn start_worker(pool: Arc<Mutex<Pool>>) -> WorkerHandle {
                     source: "worker".into(),
                 };
                 let mut guard = pool_thread.lock().unwrap();
-                if guard.insert(item) {
+                // Keep the deal only if its own level is still short.
+                let draw_index = usize::from(draw != 1);
+                if guard.count(draw, level) < POOL_TARGETS[draw_index][usize::from(level - 1)]
+                    && guard.insert(item)
+                {
                     guard.save();
                 }
                 // Be kind to the machine while the player is using it.

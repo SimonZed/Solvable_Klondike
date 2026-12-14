@@ -319,7 +319,7 @@ fn card_spot(
 ) -> CardSpot {
     let exposed = depth == 0;
     let ready = exposed && state.foundation_accepts(card);
-    let waits_for = if ready {
+    let waits_for = if state.foundation_accepts(card) {
         None
     } else {
         Some((state.foundations[cards::suit(card) as usize] + 1).min(KING))
@@ -485,18 +485,29 @@ pub fn build_plan(_state: &State, analysis: &Analysis) -> (Vec<PlanPoint>, Strin
                 )
             } else if let Some(column) = spot.column {
                 format!(
-                    "Free the {} in column {}: {} card{} cover it, and it opens the {} foundation.",
+                    "Free the {} in column {}: {} card{} cover{} it, and it opens the {} foundation.",
                     name,
                     column + 1,
                     spot.depth,
                     if spot.depth == 1 { "" } else { "s" },
+                    if spot.depth == 1 { "s" } else { "" },
                     cards::SUIT_NAMES[cards::suit(spot.card) as usize]
                 )
             } else {
                 format!("The {} is in sight: free it to open its foundation.", name)
             }
+        } else if let (None, Some(column)) = (spot.waits_for, spot.column) {
+            // The Ace is already home: this 2 only needs to be uncovered.
+            format!(
+                "Free the {} in column {}: {} card{} cover{} it, and its Ace is already home.",
+                name,
+                column + 1,
+                spot.depth,
+                if spot.depth == 1 { "" } else { "s" },
+                if spot.depth == 1 { "s" } else { "" }
+            )
         } else {
-            // A 2 that is not ready is always waiting for its Ace, because the
+            // Any other blocked 2 is waiting for its Ace, because the
             // foundation only accepts the next card of the suit.
             let missing = spot
                 .missing_card()
@@ -676,9 +687,9 @@ pub fn build_plan(_state: &State, analysis: &Analysis) -> (Vec<PlanPoint>, Strin
             &mut seen,
             "stock",
             format!(
-                "{} card{} remain in the stock: drawing is part of the plan, not a last resort.",
+                "{} card{} in the stock: drawing is part of the plan, not a last resort.",
                 analysis.stock_count,
-                if analysis.stock_count == 1 { "" } else { "s" }
+                if analysis.stock_count == 1 { " remains" } else { "s remain" }
             ),
         );
     }
@@ -1029,7 +1040,7 @@ pub fn build_hint(
                                 column + 1
                             ));
                         }
-                    } else {
+                    } else if spot.waits_for.is_some() {
                         text.push_str(&format!(
                             " The {} can follow once its Ace is home.",
                             name
@@ -1554,6 +1565,22 @@ mod tests {
             !text.contains("turning a new card over"),
             "the plan invented a dig: {text}"
         );
+    }
+
+    #[test]
+    fn a_buried_two_with_its_ace_home_is_not_said_to_wait_for_it() {
+        use crate::cards::{CLUBS, HEARTS};
+        let mut state = board(&[&[(2, CLUBS), (9, HEARTS)]], &[2]);
+        state.foundations[CLUBS as usize] = 1;
+        let analysis = analyze(&state);
+        let (plan, _) = build_plan(&state, &analysis);
+        let text = plan
+            .iter()
+            .map(|point| point.text.as_str())
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(text.contains("1 card covers it, and its Ace is already home"), "{text}");
+        assert!(!text.contains("cannot go home yet"), "{text}");
     }
 
     #[test]

@@ -82,7 +82,8 @@ On Linux or macOS the same files live under
 |---|---|
 | Click a card / column | Select a run, then click its destination |
 | Double-click a top card or the waste | Send it to its foundation |
-| Drag a run | Drop it on a column or a foundation |
+| Click or drag a foundation card | Bring it back down onto a column |
+| Drag a run or the waste card | Drop it on a column or a foundation |
 | Click the stock | Draw, or turn the waste back over when the stock is empty |
 | `Ctrl+Z` | Undo |
 | `Ctrl+Y` / `Ctrl+Shift+Z` | Redo |

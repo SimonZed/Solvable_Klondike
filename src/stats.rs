@@ -101,11 +101,14 @@ impl Default for Profile {
 
 impl Profile {
     pub fn load() -> Self {
-        let path = profile_path();
-        fs::read_to_string(path)
-            .ok()
-            .and_then(|text| serde_json::from_str(&text).ok())
-            .unwrap_or_default()
+        let Ok(text) = fs::read_to_string(profile_path()) else {
+            return Self::default();
+        };
+        serde_json::from_str(&text).unwrap_or_else(|_| {
+            // Keep the unreadable file: the next save would overwrite it.
+            let _ = fs::copy(profile_path(), profile_backup_path());
+            Self::default()
+        })
     }
 
     pub fn save(&self) {

@@ -84,6 +84,9 @@ impl State {
             if self.face_up[index] as usize > column.len() {
                 return Err("Too many face-up cards in a column.".into());
             }
+            if !column.is_empty() && self.face_up[index] == 0 {
+                return Err("The top card of a column must be face up.".into());
+            }
             for &c in column {
                 if c >= 52 || seen[c as usize] {
                     return Err("Invalid or duplicate card.".into());
@@ -352,6 +355,13 @@ mod tests {
             assert!(state.run_length(column) >= 1);
             assert!(state.movable_run(column, 1));
         }
+    }
+
+    #[test]
+    fn a_face_down_top_card_is_rejected() {
+        let mut state = State::from_deal(&shuffle_for_seed(1), DRAW_ONE).unwrap();
+        state.face_up[3] = 0;
+        assert!(state.validate().is_err());
     }
 
     #[test]

@@ -75,10 +75,8 @@ pub fn code(c: Card) -> String {
 
 pub fn parse_code(text: &str) -> Option<Card> {
     let value = text.trim().to_uppercase();
-    if value.len() < 2 {
-        return None;
-    }
-    let (rank_part, suit_part) = value.split_at(value.len() - 1);
+    let (at, _) = value.char_indices().next_back()?;
+    let (rank_part, suit_part) = value.split_at(at);
     let rank_value = match rank_part {
         "A" => 1,
         "J" => 11,
@@ -133,6 +131,8 @@ mod tests {
         assert_eq!(code(c), "10H");
         assert_eq!(parse_code("10h"), Some(c));
         assert_eq!(parse_code("TH"), Some(c));
+        assert_eq!(parse_code("10♥"), Some(c));
+        assert_eq!(parse_code("♥"), None);
     }
 
     #[test]
