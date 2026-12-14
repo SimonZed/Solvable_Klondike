@@ -876,11 +876,11 @@ impl KlondikeApp {
         }
         match level {
             HintLevel::Light => {
-                let column = coach::focus_column(&game.analysis);
+                let column = coach::focus_text(&game.analysis);
                 game.hint = Some(HintState {
                     level,
                     hint: Hint {
-                        text: format!("Look at column {}.", column + 1),
+                        text: format!("Look at {}.", column),
                         mv: None,
                         labels: vec![],
                     },
@@ -1059,7 +1059,7 @@ impl KlondikeApp {
                         }
                         _ => {
                             if !self.move_selection_to_column(column) {
-                                if state.movable_run(column, state.columns[column].len() - index) {
+                                if state.movable_run(column, state.columns[column].len().saturating_sub(index)) {
                                     self.select_run(column, index);
                                 } else {
                                     self.toast(
@@ -1070,7 +1070,7 @@ impl KlondikeApp {
                             }
                         }
                     }
-                } else if state.movable_run(column, state.columns[column].len() - index) {
+                } else if state.movable_run(column, state.columns[column].len().saturating_sub(index)) {
                     self.select_run(column, index);
                 } else {
                     self.toast("That card is not part of a movable run.", ToastKind::Info);
@@ -1179,6 +1179,14 @@ struct ColumnGeom {
     x: f32,
     cards: Vec<Rect>,
     empty: Rect,
+}
+
+impl ColumnGeom {
+    /// The rectangle of one card, or nothing when a position changed after the
+    /// layout was measured (for example right after a drop).
+    fn card_rect(&self, index: usize) -> Option<Rect> {
+        self.cards.get(index).copied()
+    }
 }
 
 struct BoardLayout {
@@ -1291,7 +1299,10 @@ impl BoardLayout {
             if pos.x < geom.x || pos.x > geom.x + self.card_w {
                 continue;
             }
-            if state.columns[column].is_empty() {
+            let Some(cards) = state.columns.get(column) else {
+                continue;
+            };
+            if cards.is_empty() {
                 if pos.y >= geom.empty.top() - 4.0 {
                     return Hit::EmptyColumn(column);
                 }
@@ -1304,6 +1315,18 @@ impl BoardLayout {
             }
         }
         Hit::None
+    }
+}
+
+/// Which card or pile sits under the pointer, if any.
+fn hover_hit(layout: &BoardLayout, state: &State, pos: Option<Pos2>) -> Option<Hit> {
+    let pos = pos?;
+    if !layout.card_area.contains(pos) {
+        return None;
+    }
+    match layout.hit(state, pos) {
+        Hit::None => None,
+        hit => Some(hit),
     }
 }
 
@@ -1447,11 +1470,12 @@ fn paint_board(
     painter: &egui::Painter,
     panel: Rect,
     layout: &BoardLayout,
-    game: Option<&Game>,
+    state: Option<&State>,
+    selected: Option<Selection>,
     p: &Palette,
     animations: bool,
     hover: Option<Hit>,
-    drag_ghost: Option<(&Game, Pos2)>,
+    drag_ghost: Option<(&State, Selection, Pos2)>,
 ) {
     theme::panel(painter, panel, p.board, p.board_line, theme::RADIUS);
     let label_color = Color32::from_rgba_unmultiplied(214, 228, 214, 190);
@@ -1460,7 +1484,7 @@ fn paint_board(
     let foundations_label = Pos2::new(layout.foundations[0].left(), layout.foundations[0].top() - 18.0);
     felt_label(painter, foundations_label, "Foundations", label_color);
 
-    let Some(game) = game else {
+    let Some(state) = state else {
         painter.text(
             panel.center(),
             Align2::CENTER_CENTER,
@@ -1470,7 +1494,6 @@ fn paint_board(
         );
         return;
     };
-    let state = &game.state;
     let foundation_count = state.foundation_total();
     painter.text(
         Pos2::new(layout.foundations[3].right(), layout.foundations[0].top() - 18.0),
@@ -1542,20 +1565,25 @@ fn paint_board(
 
     // Tableau.
     for (index, geom) in layout.columns.iter().enumerate() {
-        let column = &state.columns[index];
+        let Some(column) = state.columns.get(index) else {
+            continue;
+        };
         if column.is_empty() {
             paint_empty_slot(painter, geom.empty, p, None);
             continue;
         }
         let len = column.len();
-        let selected_range = match game.selected {
+        let selected_range = match selected {
             Some(Selection::Column { column: selected, count }) if selected == index => {
-                Some((len - count, len))
+                Some((len.saturating_sub(count), len))
             }
             _ => None,
         };
         for (card_index, &card) in column.iter().enumerate() {
-            let mut rect = geom.cards[card_index];
+            let Some(card_rect) = geom.card_rect(card_index) else {
+                continue;
+            };
+            let mut rect = card_rect;
             if let Some((start, _)) = selected_range {
                 if card_index >= start && animations {
                     rect = rect.translate(Vec2::new(0.0, -7.0));
@@ -1586,21 +1614,21 @@ fn paint_board(
     }
 
     // A dragged run follows the pointer.
-    if let Some((ghost_game, pointer)) = drag_ghost {
-        if let Some(Selection::Column { column, count }) = ghost_game.selected {
-            let cards = &ghost_game.state.columns[column];
-            let start = cards.len().saturating_sub(count);
-            let mut y = pointer.y - 18.0;
-            for (offset, &card) in cards[start..].iter().enumerate() {
-                let rect = Rect::from_min_size(
-                    Pos2::new(pointer.x - layout.card_w / 2.0, y + offset as f32 * 22.0),
-                    Vec2::new(layout.card_w, layout.card_h),
-                );
-                paint_card_face(painter, rect, card, p, true);
-            }
-            y += 0.0;
-            let _ = y;
+    if let Some((ghost_state, Selection::Column { column, count }, pointer)) = drag_ghost {
+        let Some(cards) = ghost_state.columns.get(column) else {
+            return;
+        };
+        let start = cards.len().saturating_sub(count);
+        let mut y = pointer.y - 18.0;
+        for (offset, &card) in cards[start..].iter().enumerate() {
+            let rect = Rect::from_min_size(
+                Pos2::new(pointer.x - layout.card_w / 2.0, y + offset as f32 * 22.0),
+                Vec2::new(layout.card_w, layout.card_h),
+            );
+            paint_card_face(painter, rect, card, p, true);
         }
+        y += 0.0;
+        let _ = y;
     }
 }
 
@@ -1857,91 +1885,95 @@ impl KlondikeApp {
         );
         let animations = self.profile.settings.animations;
 
-        if let Some(game) = &self.game {
-            let layout = BoardLayout::compute(card_area, &game.state, animations);
+        if self.game.is_some() {
+            let layout = {
+                let game = self.game.as_ref().expect("a game is loaded");
+                BoardLayout::compute(card_area, &game.state, animations)
+            };
             let response = ui.interact(card_area, Id::new("board_cards"), Sense::click_and_drag());
-            let hover_pos = response.hover_pos();
-            let hover = hover_pos.and_then(|pos| {
-                if layout.card_area.contains(pos) {
-                    let hit = layout.hit(&game.state, pos);
-                    if matches!(hit, Hit::None) {
-                        None
-                    } else {
-                        Some(hit)
+            if let Some(game) = &self.game {
+                if response.double_clicked() {
+                    if let Some(pos) = response.interact_pointer_pos() {
+                        let hit = layout.hit(&game.state, pos);
+                        let double_source = match (game.selected, hit) {
+                            (
+                                Some(Selection::Column { column, .. }),
+                                Hit::Column { column: hit_column, .. },
+                            ) => column == hit_column,
+                            (Some(Selection::Waste), Hit::Waste) => true,
+                            _ => false,
+                        };
+                        if double_source {
+                            self.double_click(hit);
+                        } else if game.selected.is_some() {
+                            // The second click landed on a destination while a run
+                            // was selected: treat it as the click-click move, not
+                            // as an auto-play on the clicked card.
+                            self.handle_hit(hit);
+                        } else {
+                            self.double_click(hit);
+                        }
                     }
-                } else {
-                    None
-                }
-            });
-            if response.double_clicked() {
-                if let Some(pos) = response.interact_pointer_pos() {
-                    let hit = layout.hit(&game.state, pos);
-                    let double_source = match (game.selected, hit) {
-                        (
-                            Some(Selection::Column { column, .. }),
-                            Hit::Column { column: hit_column, .. },
-                        ) => column == hit_column,
-                        (Some(Selection::Waste), Hit::Waste) => true,
-                        _ => false,
-                    };
-                    if double_source {
-                        self.double_click(hit);
-                    } else {
+                } else if response.drag_started() {
+                    if let Some(pos) = response.interact_pointer_pos() {
+                        let hit = layout.hit(&game.state, pos);
+                        if let Hit::Column { column, index } = hit {
+                            let count = game.state.columns[column].len().saturating_sub(index);
+                            if game.state.movable_run(column, count) {
+                                self.select_run(column, index);
+                            }
+                        }
+                    }
+                } else if response.drag_stopped() {
+                    if let Some(pos) = response.interact_pointer_pos() {
+                        let hit = layout.hit(&game.state, pos);
+                        match hit {
+                            Hit::Column { column, .. } | Hit::EmptyColumn(column) => {
+                                self.move_selection_to_column(column);
+                            }
+                            Hit::Foundation(_suit) => {
+                                self.selection_to_foundation();
+                            }
+                            _ => {}
+                        }
+                    }
+                    self.drag_pos = None;
+                } else if response.clicked() {
+                    if let Some(pos) = response.interact_pointer_pos() {
+                        let hit = layout.hit(&game.state, pos);
                         self.handle_hit(hit);
                     }
                 }
-            } else if response.drag_started() {
-                if let Some(pos) = response.interact_pointer_pos() {
-                    let hit = layout.hit(&game.state, pos);
-                    if let Hit::Column { column, index } = hit {
-                        if game.state.movable_run(
-                            column,
-                            game.state.columns[column].len() - index,
-                        ) {
-                            self.select_run(column, index);
-                        }
-                    }
+                if response.dragged() && animations {
+                    self.drag_pos = response.interact_pointer_pos();
+                } else if !response.dragged() {
+                    self.drag_pos = None;
                 }
-            } else if response.drag_stopped() {
-                if let Some(pos) = response.interact_pointer_pos() {
-                    let hit = layout.hit(&game.state, pos);
-                    match hit {
-                        Hit::Column { column, .. } | Hit::EmptyColumn(column) => {
-                            self.move_selection_to_column(column);
-                        }
-                        Hit::Foundation(_suit) => {
-                            self.selection_to_foundation();
-                        }
-                        _ => {}
-                    }
-                }
-                self.drag_pos = None;
-            } else if response.clicked() {
-                if let Some(pos) = response.interact_pointer_pos() {
-                    let hit = layout.hit(&game.state, pos);
-                    self.handle_hit(hit);
-                }
-            }
-            if response.dragged() && animations {
-                self.drag_pos = response.interact_pointer_pos();
-            } else if !response.dragged() {
-                self.drag_pos = None;
             }
 
-            let painter = ui.painter_at(panel);
-            let ghost = self
-                .drag_pos
-                .and_then(|pos| self.game.as_ref().map(|game| (game, pos)));
-            paint_board(
-                &painter,
-                panel,
-                &layout,
-                self.game.as_ref(),
-                p,
-                animations,
-                hover,
-                ghost,
-            );
+            // A click, double-click or drop can change the position after the
+            // layout above was measured. Measure it again from the current
+            // state before painting, so the painter never reads a card the
+            // layout does not know about.
+            if let Some(game) = self.game.as_ref() {
+                let layout = BoardLayout::compute(card_area, &game.state, animations);
+                let hover = hover_hit(&layout, &game.state, response.hover_pos());
+                let painter = ui.painter_at(panel);
+                let ghost = self
+                    .drag_pos
+                    .and_then(|pos| game.selected.map(|selected| (&game.state, selected, pos)));
+                paint_board(
+                    &painter,
+                    panel,
+                    &layout,
+                    Some(&game.state),
+                    game.selected,
+                    p,
+                    animations,
+                    hover,
+                    ghost,
+                );
+            }
         } else {
             let layout = BoardLayout::compute(
                 card_area,
@@ -1952,6 +1984,7 @@ impl KlondikeApp {
                 &ui.painter_at(panel),
                 panel,
                 &layout,
+                None,
                 None,
                 p,
                 animations,
@@ -2278,7 +2311,12 @@ impl KlondikeApp {
         let last_move = game.last_move.clone();
         let hint = game.hint.clone();
         let check = game.check.clone();
-        ui.label(theme::heading("Game plan", 15.0, p.ink));
+        ui.horizontal(|ui| {
+            ui.label(theme::heading("Game plan", 15.0, p.ink));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.label(theme::body("cards in sight only", 9.5, p.muted));
+            });
+        });
         ui.add(
             egui::Label::new(theme::body(summary, 10.0, p.muted)).wrap(),
         );
@@ -2458,22 +2496,52 @@ impl KlondikeApp {
             );
         });
         ui.add_space(8.0);
-        ui.label(theme::small_caps("Low cards", 9.5, p.muted));
+        ui.label(theme::small_caps("Low cards in sight", 9.5, p.muted));
         if analysis.low_cards.is_empty() {
-            ui.label(theme::body("Every Ace and 2 is already home.", 11.5, p.muted));
+            if analysis.all_aces_home() && analysis.all_twos_home() {
+                ui.label(theme::body("Every Ace and 2 is already home.", 11.5, p.muted));
+            } else if analysis.total_face_down > 0 {
+                ui.label(theme::body(
+                    format!(
+                        "None yet: {} card{} still face down, and nobody can tell what they hold.",
+                        analysis.total_face_down,
+                        if analysis.total_face_down == 1 { " is" } else { "s are" }
+                    ),
+                    11.5,
+                    p.muted,
+                ));
+            } else {
+                ui.label(theme::body("No Ace or 2 is in sight.", 11.5, p.muted));
+            }
         } else {
             for spot in analysis.low_cards.iter().take(8) {
                 ui.horizontal(|ui| {
                     card_tag(ui, spot.card, p);
                     let location = spot.where_text();
-                    if spot.depth > 0 {
+                    if spot.ready {
+                        ui.label(theme::body(
+                            format!("{} · ready for the foundation", location),
+                            11.0,
+                            p.green,
+                        ));
+                    } else if spot.depth > 0 {
                         ui.label(theme::body(
                             format!("{} · {} above", location, spot.depth),
                             11.0,
                             p.ink,
                         ));
+                    } else if let Some(missing) = spot.missing_card() {
+                        ui.label(theme::body(
+                            format!(
+                                "{} · waits for the {}",
+                                location,
+                                cards::symbol(missing)
+                            ),
+                            11.0,
+                            p.ink,
+                        ));
                     } else {
-                        ui.label(theme::body(format!("{} · accessible", location), 11.0, p.ink));
+                        ui.label(theme::body(format!("{} · not ready", location), 11.0, p.ink));
                     }
                 });
             }
@@ -4217,6 +4285,127 @@ impl Drop for KlondikeApp {
             pool.save();
         }
         self.profile.save();
+    }
+}
+
+#[cfg(test)]
+mod board_tests {
+    use super::*;
+    use klondike_coach::cards::{card, Card, CLUBS, DIAMONDS, HEARTS};
+
+    fn state_with(columns: &[&[Card]]) -> State {
+        let mut state = State::new_empty(DRAW_ONE);
+        for (index, cards) in columns.iter().enumerate() {
+            state.columns[index] = cards.to_vec();
+            state.face_up[index] = cards.len() as u8;
+        }
+        state
+    }
+
+    fn board_area() -> Rect {
+        Rect::from_min_size(Pos2::ZERO, Vec2::new(900.0, 700.0))
+    }
+
+    #[test]
+    fn a_drop_never_indexes_past_the_measured_layout() {
+        // Column 2 holds 8♦ 7♣; the 6♥ on top of column 1 is dropped on it.
+        let before = state_with(&[&[card(6, HEARTS)], &[card(8, DIAMONDS), card(7, CLUBS)]]);
+        let layout = BoardLayout::compute(board_area(), &before, true);
+        let mv = Move::ColumnToColumn {
+            src: 0,
+            count: 1,
+            dest: 1,
+        };
+        let after = apply(&before, &mv).expect("the drop is a legal move");
+
+        // The layout still describes the position before the drop...
+        assert_eq!(layout.columns[1].cards.len(), 2);
+        assert_eq!(after.columns[1].len(), 3);
+        // ...so the new card has no rectangle, and painting must skip it
+        // instead of reading past the end of the vector.
+        assert!(layout.columns[1].card_rect(2).is_none());
+        let painted = after.columns[1]
+            .iter()
+            .enumerate()
+            .filter_map(|(index, _)| layout.columns[1].card_rect(index))
+            .count();
+        assert_eq!(painted, 2);
+
+        // Measuring the new position gives a rectangle for every card.
+        let fresh = BoardLayout::compute(board_area(), &after, true);
+        assert_eq!(fresh.columns[1].cards.len(), 3);
+    }
+
+    #[test]
+    fn the_pointer_cannot_hit_a_card_the_layout_does_not_know() {
+        let before = state_with(&[&[card(6, HEARTS)], &[card(8, DIAMONDS), card(7, CLUBS)]]);
+        let layout = BoardLayout::compute(board_area(), &before, true);
+        let after = apply(
+            &before,
+            &Move::ColumnToColumn {
+                src: 0,
+                count: 1,
+                dest: 1,
+            },
+        )
+        .expect("the drop is a legal move");
+        let spot = layout.columns[1].cards[1].center();
+        let hit = hover_hit(&layout, &after, Some(spot));
+        assert!(matches!(
+            hit,
+            Some(Hit::Column { column: 1, index: 1 })
+        ));
+    }
+
+    #[test]
+    fn hit_testing_survives_a_state_missing_a_column() {
+        let state = state_with(&[&[card(8, DIAMONDS)], &[card(3, CLUBS)]]);
+        let layout = BoardLayout::compute(board_area(), &state, true);
+        let mut short = state.clone();
+        short.columns.truncate(1);
+        let spot = Pos2::new(layout.columns[4].x + 2.0, 400.0);
+        assert!(matches!(layout.hit(&short, spot), Hit::None));
+    }
+
+    #[test]
+    fn painting_a_fresh_drop_with_the_old_layout_does_not_panic() {
+        // Reproduces the reported crash: the layout was measured, a drop added
+        // a card, and the board was painted with the old geometry.
+        let before = state_with(&[&[card(6, HEARTS)], &[card(8, DIAMONDS), card(7, CLUBS)]]);
+        let area = board_area();
+        let layout = BoardLayout::compute(area, &before, true);
+        let after = apply(
+            &before,
+            &Move::ColumnToColumn {
+                src: 0,
+                count: 1,
+                dest: 1,
+            },
+        )
+        .expect("the drop is a legal move");
+        let palette = theme::palette(false);
+        let selected = Selection::Column {
+            column: 1,
+            count: 1,
+        };
+
+        let ctx = egui::Context::default();
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(area);
+        let _ = ctx.run(raw, |ctx| {
+            let painter = ctx.layer_painter(egui::LayerId::background());
+            paint_board(
+                &painter,
+                area,
+                &layout,
+                Some(&after),
+                Some(selected),
+                &palette,
+                true,
+                None,
+                Some((&after, selected, area.center())),
+            );
+        });
     }
 }
 

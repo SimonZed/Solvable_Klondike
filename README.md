@@ -31,6 +31,9 @@ presented as playable.
 - Verified pool with five difficulty levels, filled by a background worker.
 - Coach panel: a short game plan, position reading, move journal and three
   hint levels (light, medium, full).
+- The coach reads the board the way the player does: face-down cards are
+  counted but never named, only the top of the waste is read, and the plan
+  recommends only moves the rules allow (a 2 waits until its Ace is home).
 - Solution walkthrough with previous / next / play controls.
 - Unlimited undo and redo, restart and abandon, with a position check that
   reports a winnable position or an uncertain one from the current search
