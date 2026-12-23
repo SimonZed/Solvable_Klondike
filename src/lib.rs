@@ -1,0 +1,11 @@
+//! Klondike solitaire with verified, solvable deals.
+
+pub mod cards;
+pub mod deals;
+pub mod difficulty;
+pub mod moves;
+pub mod pool;
+pub mod solver;
+pub mod state;
+pub mod stats;
+pub mod theme;
