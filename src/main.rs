@@ -13,6 +13,10 @@
 //! still be played again by entering its number. The Settings dialog shows how
 //! full the pool is; its options scroll when the window is too short.
 //!
+//! The game in progress is saved after every move and on closing, with its undo
+//! history and playing time, and resumes at the next launch. A won game is not:
+//! the next launch starts a new deal.
+//!
 //! Settings has two separate resets, each with its own confirmation. "Reset
 //! preferences" restores the default theme, auto-play, card animation, draw
 //! mode and level, and touches nothing else. "Reset all progress" erases the won
@@ -38,6 +42,7 @@ use solvable_klondike::deals::{new_random_seed, Deal};
 use solvable_klondike::difficulty::{level_blurb, level_name};
 use solvable_klondike::moves::{apply, auto_play, is_legal, replay, Move};
 use solvable_klondike::pool::{start_worker, Pool, PoolItem, WorkerHandle, POOL_TARGETS};
+use solvable_klondike::saved_game::{saved_game_path, SavedGame};
 use solvable_klondike::solver::{solve, SolveConfig, SolveResult};
 use solvable_klondike::state::{State, DRAW_ONE, DRAW_THREE, TABLEAU_COLUMNS};
 use solvable_klondike::stats::Profile;
@@ -155,6 +160,8 @@ struct Game {
     history: Vec<HistoryEntry>,
     redo: Vec<HistoryEntry>,
     selected: Option<Selection>,
+    /// Playing time from earlier launches, before `started`.
+    earlier_seconds: u64,
     started: Instant,
     ended: Option<u64>,
     won: bool,
@@ -183,6 +190,7 @@ impl Game {
             history: Vec::new(),
             redo: Vec::new(),
             selected: None,
+            earlier_seconds: 0,
             started: Instant::now(),
             ended: None,
             won: false,
@@ -196,9 +204,79 @@ impl Game {
         })
     }
 
+    /// What to write to the disk, or nothing when the game is won.
+    fn to_saved(&self) -> Option<SavedGame> {
+        if self.won {
+            return None;
+        }
+        // Each entry starts where the previous one ends, so the positions form
+        // one line: the played moves, then the undone ones, next redo first.
+        let mut positions = vec![self.initial.clone()];
+        positions.extend(self.history.iter().map(|entry| entry.after.clone()));
+        positions.extend(self.redo.iter().rev().map(|entry| entry.after.clone()));
+        Some(SavedGame {
+            number: self.number,
+            label: self.label.clone(),
+            source: self.source.clone(),
+            level: self.level,
+            score: self.score,
+            solution_length: self.solution_length,
+            positions,
+            current: self.history.len(),
+            seconds: self.elapsed(),
+            recorded: self.recorded,
+            touched: self.touched,
+            walkthrough_used: self.walkthrough_used,
+        })
+    }
+
+    /// Rebuild a game from a validated save. The clock starts again from the
+    /// saved playing time.
+    fn from_saved(saved: SavedGame) -> Game {
+        let mut history: Vec<HistoryEntry> = saved
+            .positions
+            .windows(2)
+            .map(|pair| HistoryEntry {
+                before: pair[0].clone(),
+                after: pair[1].clone(),
+            })
+            .collect();
+        let mut redo = history.split_off(saved.current);
+        redo.reverse();
+        let text = if history.is_empty() && redo.is_empty() {
+            "Winnable"
+        } else {
+            "In play"
+        };
+        Game {
+            state: saved.positions[saved.current].clone(),
+            initial: saved.positions[0].clone(),
+            number: saved.number,
+            label: saved.label,
+            source: saved.source,
+            level: saved.level.clamp(1, 5),
+            score: saved.score,
+            solution_length: saved.solution_length,
+            history,
+            redo,
+            selected: None,
+            earlier_seconds: saved.seconds,
+            started: Instant::now(),
+            ended: None,
+            won: false,
+            recorded: saved.recorded,
+            touched: saved.touched,
+            walkthrough_used: saved.walkthrough_used,
+            check: CheckState {
+                text: text.into(),
+                ok: true,
+            },
+        }
+    }
+
     fn elapsed(&self) -> u64 {
         self.ended
-            .unwrap_or_else(|| self.started.elapsed().as_secs())
+            .unwrap_or_else(|| self.earlier_seconds + self.started.elapsed().as_secs())
     }
 
     fn play(&mut self, mv: Move, safe_autoplay: bool) -> bool {
@@ -279,6 +357,7 @@ impl Game {
         self.history.clear();
         self.redo.clear();
         self.selected = None;
+        self.earlier_seconds = 0;
         self.started = Instant::now();
         self.ended = None;
         self.won = false;
@@ -379,13 +458,28 @@ impl KlondikeApp {
             toasts: Vec::new(),
             drag_pos: None,
         };
-        if !app.start_pool_deal() {
+        if let Some(saved) = SavedGame::load(&saved_game_path()) {
+            app.game = Some(Game::from_saved(saved));
+            app.toast("Your game was resumed.", ToastKind::Info);
+        } else if !app.start_pool_deal() {
             app.request_new_deal(DealRequest::Level {
                 level: app.new_level,
                 draw: app.new_draw,
             });
         }
         app
+    }
+
+    /// Write the game in progress to the disk, or remove the saved one when
+    /// there is nothing to resume.
+    fn save_game(&self) {
+        let path = saved_game_path();
+        match self.game.as_ref().and_then(Game::to_saved) {
+            Some(saved) => saved.save(&path),
+            None => {
+                let _ = std::fs::remove_file(path);
+            }
+        }
     }
 
     fn toast(&mut self, text: impl Into<String>, kind: ToastKind) {
@@ -433,6 +527,7 @@ impl KlondikeApp {
         // reset, and the game in progress must not be recorded as a loss.
         self.pending_deal = None;
         self.game = None;
+        self.save_game();
         {
             let mut pool = self.pool.lock().unwrap();
             pool.reset();
@@ -483,6 +578,7 @@ impl KlondikeApp {
         let level = game.level;
         let label = game.label.clone();
         self.game = Some(game);
+        self.save_game();
         self.modal = Modal::None;
         self.new_deal_error = None;
         self.profile.settings.level = level;
@@ -745,25 +841,35 @@ impl KlondikeApp {
         let Some(game) = self.game.as_mut() else {
             return;
         };
-        if game.play(mv, safe) && game.won {
+        if !game.play(mv, safe) {
+            return;
+        }
+        if game.won {
             self.handle_win();
         }
+        self.save_game();
     }
 
     fn undo_move(&mut self) {
         let Some(game) = &mut self.game else {
             return;
         };
-        game.undo();
+        if game.undo() {
+            self.save_game();
+        }
     }
 
     fn redo_move(&mut self) {
         let Some(game) = &mut self.game else {
             return;
         };
-        if game.redo() && game.won {
+        if !game.redo() {
+            return;
+        }
+        if game.won {
             self.handle_win();
         }
+        self.save_game();
     }
 }
 
@@ -1611,6 +1717,7 @@ impl KlondikeApp {
                     if let Some(game) = &mut self.game {
                         game.restart();
                     }
+                    self.save_game();
                 }
                 let can_redo = self
                     .game
@@ -2962,6 +3069,7 @@ impl Drop for KlondikeApp {
             pool.save();
         }
         self.profile.save();
+        self.save_game();
     }
 }
 
@@ -3030,6 +3138,83 @@ mod board_tests {
         assert!(!game.won);
         assert!(game.redo());
         assert!(game.won && game.ended.is_some());
+    }
+
+    /// The same trip as closing and reopening the application.
+    fn close_and_reopen(game: &Game, name: &str) -> Option<Game> {
+        let dir = std::env::temp_dir().join(format!("klondike-{}-{}", name, std::process::id()));
+        let path = dir.join("game.json");
+        game.to_saved()?.save(&path);
+        let loaded = SavedGame::load(&path);
+        let _ = std::fs::remove_dir_all(dir);
+        loaded.map(Game::from_saved)
+    }
+
+    #[test]
+    fn a_reopened_game_resumes_with_its_undo_history_and_time() {
+        let item = deal_one_item();
+        let mut game = Game::new(&item, item.state().unwrap()).unwrap();
+        for mv in item.moves().unwrap().into_iter().take(12) {
+            game.play(mv, false);
+        }
+        assert!(game.undo() && game.undo() && game.undo());
+        game.earlier_seconds = 754;
+
+        let mut back = close_and_reopen(&game, "resume").expect("the game is restored");
+        assert!(back.state == game.state && back.initial == game.initial);
+        assert_eq!((back.history.len(), back.redo.len()), (9, 3));
+        assert_eq!((back.number, back.level, back.score), (1, 1, 1));
+        assert!((754..760).contains(&back.elapsed()));
+        assert!(back.touched && !back.recorded && !back.won);
+
+        // Both games then follow the same line to its end and back.
+        while game.redo() {
+            assert!(back.redo());
+            assert!(back.state == game.state);
+        }
+        assert!(!back.redo());
+        while game.undo() {
+            assert!(back.undo());
+            assert!(back.state == game.state);
+        }
+        assert!(!back.undo());
+        assert!(back.state == back.initial);
+
+        // A restart also forgets the time of the earlier launches.
+        back.restart();
+        assert!(back.elapsed() < 5);
+    }
+
+    #[test]
+    fn a_won_game_is_not_saved() {
+        let (state, moves) = two_moves_from_winning();
+        let mut game = game(state);
+        for mv in moves {
+            game.play(mv, false);
+        }
+        assert!(game.won);
+        assert!(game.to_saved().is_none());
+    }
+
+    #[test]
+    fn a_damaged_save_is_refused() {
+        let item = deal_one_item();
+        let game = Game::new(&item, item.state().unwrap()).unwrap();
+        let saved = game.to_saved().unwrap();
+        assert!(saved.validate().is_ok());
+
+        let mut broken = saved.clone();
+        broken.current = 1;
+        assert!(broken.validate().is_err());
+        let mut broken = saved.clone();
+        broken.positions[0].stock.pop();
+        assert!(broken.validate().is_err());
+        let mut broken = saved.clone();
+        broken.number = 2;
+        assert!(broken.validate().is_err());
+        let mut broken = saved;
+        broken.positions.clear();
+        assert!(broken.validate().is_err());
     }
 
     #[test]

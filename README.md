@@ -36,6 +36,9 @@ presented as playable.
 - Solvable pool with five difficulty levels for each draw mode. A background
   worker fills it to a target per level, then waits and replaces the deals you
   win. The Settings dialog shows how many deals are ready.
+- The game in progress is saved as you play. Close the application and it
+  resumes at the same place next time, with its undo history and playing time.
+  After a win, the next launch starts a new deal.
 - Unlimited undo and redo, restart, with a status line that reports whether the
   position is winnable or has been won.
 - Statistics dashboard: games, win rate, average time, per-level record and
@@ -78,7 +81,8 @@ Everything stays on this computer:
 
 - `%APPDATA%\SolvableKlondike\pool.json` — the solvable deal pool, its
   solutions and the list of deals you have won;
-- `%APPDATA%\SolvableKlondike\profile.json` — settings and statistics.
+- `%APPDATA%\SolvableKlondike\profile.json` — settings and statistics;
+- `%APPDATA%\SolvableKlondike\game.json` — the game in progress.
 
 On Linux or macOS the same files live under
 `~/.local/share/solvable-klondike/`.
