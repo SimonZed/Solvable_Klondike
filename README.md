@@ -12,6 +12,11 @@ opening position to a won game. Only a deal whose solution replays to 52 cards
 on the foundations can enter the pool or be dealt.
 
 - The pool is generated in the background and stored in your user data folder.
+- A deal leaves the pool when you win it, and only then. A deal you start, lose,
+  abandon or restart stays available. The background solver replaces each won
+  deal, and a won deal never returns to the pool, even after a restart of the
+  application, unless you reset all progress. You can still replay it by
+  entering its number.
 - A numbered, random or imported position is verified on request; if no
   solution is found within the search budget, the deal is refused rather than
   offered.
@@ -28,12 +33,22 @@ presented as playable.
 - Klondike draw-one and draw-three, unlimited passes through the stock.
 - Click-click and drag-and-drop play, double-click to send a card to its
   foundation, safe auto-play for Aces, 2s and cards that cannot block a run.
-- Solvable pool with five difficulty levels, filled by a background worker.
+- Solvable pool with five difficulty levels for each draw mode. A background
+  worker fills it to a target per level, then waits and replaces the deals you
+  win. The Settings dialog shows how many deals are ready.
 - Unlimited undo and redo, restart, with a status line that reports whether the
   position is winnable or has been won.
 - Statistics dashboard: games, win rate, average time, per-level record and
   recent games.
 - Light felt and dark felt themes, adjustable auto-play.
+- **Reset all progress** in the Settings dialog, with a confirmation. It
+  permanently erases the list of won deals, all statistics and recent games and
+  the game in progress, and puts the pool back to its starter deals, which the
+  background worker then completes. Your preferences are kept: theme, auto-play,
+  card animation, default draw mode and level.
+- **Reset preferences**, a separate button with its own confirmation. It puts
+  those preferences back to their defaults and leaves the won deals, the pool,
+  the statistics and the game in progress alone.
 - Position export/import through the clipboard, using this application's own
   position format. Numbered deals are reproducible with this application's
   generator (they are not Microsoft Klondike deal numbers).
@@ -54,14 +69,15 @@ cargo build --release
 ```
 
 The first launch already contains a small starter pack of solvable deals, so
-you can play immediately. The background solver then extends the pool.
+you can play immediately. The background solver then extends the pool and keeps
+it full for as long as the application is open.
 
 ## Data
 
 Everything stays on this computer:
 
-- `%APPDATA%\SolvableKlondike\pool.json` — the solvable deal pool and its
-  solutions;
+- `%APPDATA%\SolvableKlondike\pool.json` — the solvable deal pool, its
+  solutions and the list of deals you have won;
 - `%APPDATA%\SolvableKlondike\profile.json` — settings and statistics.
 
 On Linux or macOS the same files live under

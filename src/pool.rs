@@ -1,8 +1,25 @@
-//! The verified deal pool and its background worker.
+//! The verified deal pool, its list of won deals and its background worker.
 //!
 //! No deal enters the pool without a solution found by the solver and replayed
 //! to a win. A pool item stores that solution, so a deal can be re-verified
 //! instantly when it is offered.
+//!
+//! A deal leaves the pool when the player wins it, and only then: starting,
+//! losing, abandoning or restarting a deal keeps it available. (An item whose
+//! stored solution no longer replays is also dropped, as a safety check.) Won
+//! deals are remembered by number and draw mode, and `insert` refuses them, so
+//! neither the starter pack imported at each launch, nor the worker, nor a deal
+//! requested by number can put one back. The same number in the other draw mode
+//! is a different deal and is not affected.
+//!
+//! The worker runs for as long as the application does. It solves new numbered
+//! deals while a level is below its target in `POOL_TARGETS`, and idles when
+//! every target is met, until a won deal leaves a gap to fill.
+//!
+//! `reset` forgets the won deals and puts the starter pack back; the worker
+//! then fills the pool again.
+//!
+//! The pool and the list of won deals are saved together in `pool.json`.
 
 use std::fs;
 use std::path::PathBuf;
@@ -17,7 +34,7 @@ use crate::deals::{seed_from_number, Deal};
 use crate::difficulty::{self, Difficulty};
 use crate::moves::{decode_solution, encode_solution, replay, Move};
 use crate::solver::{solve, SolveConfig};
-use crate::state::{normalize_draw, State};
+use crate::state::{normalize_draw, State, DRAW_ONE, DRAW_THREE};
 
 pub const POOL_TARGETS: [[usize; 5]; 2] = [
     [6, 8, 8, 6, 4], // draw one
@@ -70,6 +87,13 @@ impl PoolItem {
     }
 }
 
+/// A deal the player has won. The draw mode is part of its identity.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WonDeal {
+    pub number: u64,
+    pub draw: u8,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Pool {
     #[serde(default = "default_version")]
@@ -78,6 +102,9 @@ pub struct Pool {
     pub next_number: u64,
     #[serde(default)]
     pub items: Vec<PoolItem>,
+    /// Deals already won; they never return to `items`.
+    #[serde(default)]
+    pub won: Vec<WonDeal>,
     #[serde(skip)]
     pub dirty: bool,
 }
@@ -95,6 +122,7 @@ impl Default for Pool {
             version: 1,
             next_number: default_next_number(),
             items: Vec::new(),
+            won: Vec::new(),
             dirty: false,
         }
     }
@@ -125,6 +153,14 @@ impl Pool {
         }
     }
 
+    /// Go back to the pool of a first launch: starter deals only, no won deals
+    /// and the first deal number for the worker. Does not write to the disk.
+    pub fn reset(&mut self) {
+        *self = Pool::default();
+        self.import_starter();
+        self.dirty = true;
+    }
+
     pub fn contains(&self, number: u64, draw: u8) -> bool {
         self.items
             .iter()
@@ -138,7 +174,33 @@ impl Pool {
         self.dirty = true;
     }
 
+    pub fn is_won(&self, number: u64, draw: u8) -> bool {
+        let draw = normalize_draw(draw);
+        self.won
+            .iter()
+            .any(|deal| deal.number == number && deal.draw == draw)
+    }
+
+    /// Record a won deal and take it out of the pool. Returns false, and
+    /// changes nothing, when the win was already recorded.
+    pub fn mark_won(&mut self, number: u64, draw: u8) -> bool {
+        if self.is_won(number, draw) {
+            return false;
+        }
+        self.won.push(WonDeal {
+            number,
+            draw: normalize_draw(draw),
+        });
+        self.remove(number, draw);
+        true
+    }
+
+    /// Add a deal whose solution replays. A deal already in the pool, or
+    /// already won, is refused.
     pub fn insert(&mut self, item: PoolItem) -> bool {
+        if self.is_won(item.number, item.draw) {
+            return false;
+        }
         if !item.verify() {
             return false;
         }
@@ -163,6 +225,21 @@ impl Pool {
             counts[(level - 1) as usize] = self.count(draw, level);
         }
         counts
+    }
+
+    /// The draw mode of the level furthest below its target, or nothing when
+    /// every target is met.
+    pub fn most_needed_draw(&self) -> Option<u8> {
+        let mut best: Option<(u8, usize)> = None;
+        for (targets, draw) in POOL_TARGETS.iter().zip([DRAW_ONE, DRAW_THREE]) {
+            for (want, have) in targets.iter().zip(self.counts(draw)) {
+                let deficit = want.saturating_sub(have);
+                if deficit > best.map_or(0, |(_, most)| most) {
+                    best = Some((draw, deficit));
+                }
+            }
+        }
+        best.map(|(draw, _)| draw)
     }
 
     pub fn total(&self) -> usize {
@@ -258,7 +335,12 @@ impl WorkerHandle {
     }
 }
 
-/// Start the background verifier. It stops by itself when every target is met.
+/// How long the worker sleeps before it looks at a full pool again.
+const IDLE_WAIT: Duration = Duration::from_millis(500);
+
+/// Start the background verifier. It adds solved deals while a level is below
+/// its target, idles without holding the pool lock when every target is met,
+/// and runs until its stop flag is set.
 pub fn start_worker(pool: Arc<Mutex<Pool>>) -> WorkerHandle {
     let stop = Arc::new(AtomicBool::new(false));
     let stop_thread = stop.clone();
@@ -271,31 +353,21 @@ pub fn start_worker(pool: Arc<Mutex<Pool>>) -> WorkerHandle {
                 max_ms: 4_000,
             };
             while !stop_thread.load(Ordering::Relaxed) {
-                // Pick the draw mode with the largest deficit.
-                let draw = {
-                    let guard = pool_thread.lock().unwrap();
-                    let mut best: Option<(u8, u8, isize)> = None;
-                    for (draw_index, targets) in POOL_TARGETS.iter().enumerate() {
-                        let draw = if draw_index == 0 { 1 } else { 3 };
-                        for level in 1..=5u8 {
-                            let have = guard.count(draw, level) as isize;
-                            let want = targets[(level - 1) as usize] as isize;
-                            let deficit = want - have;
-                            if deficit > 0 && best.map(|(_, _, d)| deficit > d).unwrap_or(true) {
-                                best = Some((draw, level, deficit));
-                            }
-                        }
-                    }
-                    match best {
-                        Some((draw, _, _)) => draw,
-                        None => break,
-                    }
+                // Pick the draw mode with the largest deficit. The lock is
+                // released at the end of this statement, before any sleep.
+                let needed = pool_thread.lock().unwrap().most_needed_draw();
+                let Some(draw) = needed else {
+                    thread::sleep(IDLE_WAIT);
+                    continue;
                 };
 
                 let number = {
                     let mut guard = pool_thread.lock().unwrap();
                     let number = guard.next_number;
                     guard.next_number = if number >= 1_000_000 { 1 } else { number + 1 };
+                    if guard.is_won(number, draw) {
+                        continue;
+                    }
                     number
                 };
 
@@ -387,5 +459,128 @@ mod tests {
         for item in items.iter().take(8) {
             assert!(item.verify(), "starter deal {} must replay", item.number);
         }
+    }
+
+    fn starter_items() -> Vec<PoolItem> {
+        serde_json::from_str(STARTER_JSON).unwrap()
+    }
+
+    #[test]
+    fn winning_removes_the_deal_and_records_it_once() {
+        let mut pool = Pool::default();
+        pool.import_starter();
+        let total = pool.total();
+        let item = pool.items[0].clone();
+        pool.dirty = false;
+
+        assert!(pool.mark_won(item.number, item.draw));
+        assert!(pool.dirty);
+        assert!(!pool.contains(item.number, item.draw));
+        assert_eq!(pool.total(), total - 1);
+
+        assert!(!pool.mark_won(item.number, item.draw));
+        assert_eq!(pool.won.len(), 1);
+        assert_eq!(pool.total(), total - 1);
+    }
+
+    #[test]
+    fn a_won_starter_deal_does_not_come_back_after_a_reload() {
+        let mut pool = Pool::default();
+        pool.import_starter();
+        let total = pool.total();
+        let item = pool.items[0].clone();
+        pool.mark_won(item.number, item.draw);
+
+        // The same steps as a save and a launch, without touching the disk.
+        let text = serde_json::to_string(&pool).unwrap();
+        let mut reloaded: Pool = serde_json::from_str(&text).unwrap();
+        reloaded.import_starter();
+        assert!(reloaded.is_won(item.number, item.draw));
+        assert!(!reloaded.contains(item.number, item.draw));
+        assert_eq!(reloaded.total(), total - 1);
+    }
+
+    #[test]
+    fn insert_refuses_a_won_deal() {
+        let item = starter_items().remove(0);
+        let mut pool = Pool::default();
+        assert!(pool.mark_won(item.number, item.draw));
+        assert!(!pool.insert(item));
+        assert_eq!(pool.total(), 0);
+    }
+
+    #[test]
+    fn winning_in_one_draw_mode_leaves_the_other_alone() {
+        let item = starter_items().remove(0);
+        let other = if item.draw == DRAW_ONE { DRAW_THREE } else { DRAW_ONE };
+        let mut pool = Pool::default();
+        assert!(pool.insert(item.clone()));
+        assert!(pool.mark_won(item.number, other));
+        assert!(pool.contains(item.number, item.draw));
+        assert!(!pool.is_won(item.number, item.draw));
+    }
+
+    #[test]
+    fn a_pool_saved_without_won_deals_still_loads() {
+        let item = serde_json::to_string(&starter_items()[0]).unwrap();
+        let text = format!(r#"{{"version":1,"next_number":3000,"items":[{item}]}}"#);
+        let pool: Pool = serde_json::from_str(&text).unwrap();
+        assert_eq!(pool.next_number, 3000);
+        assert_eq!(pool.total(), 1);
+        assert!(pool.won.is_empty());
+    }
+
+    #[test]
+    fn a_reset_restores_the_starter_pool() {
+        let mut fresh = Pool::default();
+        fresh.import_starter();
+
+        let mut pool = fresh.clone();
+        let won = pool.items[0].clone();
+        pool.mark_won(won.number, won.draw);
+        // Stands for a deal the worker added.
+        let mut extra = pool.items[0].clone();
+        extra.number = 999_999;
+        pool.items.push(extra);
+        pool.next_number = 5000;
+        pool.dirty = false;
+
+        pool.reset();
+        assert!(pool.dirty);
+        assert!(pool.won.is_empty());
+        assert!(pool.contains(won.number, won.draw));
+        assert_eq!(pool.next_number, fresh.next_number);
+        let keys = |pool: &Pool| -> Vec<(u64, u8)> {
+            pool.items.iter().map(|item| (item.number, item.draw)).collect()
+        };
+        assert_eq!(keys(&pool), keys(&fresh));
+    }
+
+    #[test]
+    fn a_win_in_a_full_pool_asks_for_a_replacement() {
+        // Only counts matter here, so the items need no real solution.
+        let mut pool = Pool::default();
+        let mut number = 0;
+        for (targets, draw) in POOL_TARGETS.iter().zip([DRAW_ONE, DRAW_THREE]) {
+            for (level, want) in (1u8..).zip(targets) {
+                for _ in 0..*want {
+                    number += 1;
+                    pool.items.push(PoolItem {
+                        number,
+                        draw,
+                        level,
+                        score: 0,
+                        expanded: 0,
+                        solution_length: 0,
+                        solution: String::new(),
+                        source: String::new(),
+                    });
+                }
+            }
+        }
+        assert_eq!(pool.most_needed_draw(), None);
+        // The last item is a draw-three deal.
+        assert!(pool.mark_won(number, DRAW_THREE));
+        assert_eq!(pool.most_needed_draw(), Some(DRAW_THREE));
     }
 }

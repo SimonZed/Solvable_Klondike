@@ -1,4 +1,24 @@
 //! Solvable Klondike: a Klondike solitaire game where every deal is solvable.
+//!
+//! This file is the desktop application: the window, the game in progress
+//! (moves, undo and redo, restart, win detection), the board layout, painting
+//! and input, the sidebar with the deal summary, and the New deal, Statistics,
+//! Settings, Reset confirmation and Win dialogs. The rules, solver, deal pool, statistics and
+//! theme live in the library modules.
+//!
+//! Deals come from the pool of verified deals, or are solved on request in a
+//! background thread. When a deal is won, with or without the walkthrough, it
+//! is retired from the pool and the pool is saved at once; a deal that is
+//! started, lost, abandoned or restarted stays in the pool. A won deal can
+//! still be played again by entering its number. The Settings dialog shows how
+//! full the pool is; its options scroll when the window is too short.
+//!
+//! Settings has two separate resets, each with its own confirmation. "Reset
+//! preferences" restores the default theme, auto-play, card animation, draw
+//! mode and level, and touches nothing else. "Reset all progress" erases the won
+//! deals, statistics and recent games, puts the pool back to the starter deals,
+//! drops the game in progress without recording it and starts a new deal; it
+//! keeps the preferences.
 
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::{Arc, Mutex};
@@ -89,7 +109,15 @@ enum Modal {
     NewDeal,
     Stats,
     Settings,
+    ConfirmReset(ResetKind),
     Win,
+}
+
+/// The two independent resets offered in the Settings dialog.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ResetKind {
+    Progress,
+    Preferences,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -114,6 +142,8 @@ struct CheckState {
 struct Game {
     state: State,
     initial: State,
+    /// The deal number, or 0 for a position that is not a numbered deal.
+    number: u64,
     label: String,
     source: String,
     level: u8,
@@ -141,6 +171,7 @@ impl Game {
         Some(Game {
             initial: state.clone(),
             state,
+            number: item.number,
             label,
             source,
             level: item.level.clamp(1, 5),
@@ -254,6 +285,13 @@ impl Game {
             ok: true,
         };
     }
+}
+
+/// Take a won game's deal out of the pool. Returns true when the pool changed
+/// and must be saved. A game in progress, a position without a deal number and
+/// a win that is already recorded change nothing.
+fn retire_won_deal(pool: &mut Pool, game: &Game) -> bool {
+    game.won && game.number > 0 && pool.mark_won(game.number, game.state.draw)
 }
 
 struct PendingDeal {
@@ -385,6 +423,47 @@ impl KlondikeApp {
         false
     }
 
+    /// Erase the won deals, the statistics and the recent games, refill the pool
+    /// from the starter pack and start a new deal. Preferences are kept.
+    fn reset_progress(&mut self) {
+        // Dropped first: a deal still being checked must not arrive after the
+        // reset, and the game in progress must not be recorded as a loss.
+        self.pending_deal = None;
+        self.game = None;
+        {
+            let mut pool = self.pool.lock().unwrap();
+            pool.reset();
+            pool.save();
+        }
+        self.profile.reset_statistics();
+        self.profile.save();
+        self.modal = Modal::None;
+
+        // Starting a deal stores its level and draw mode as the defaults. The
+        // starter pack may lack the preferred level, so put the choice back.
+        let (level, draw) = (self.profile.settings.level, self.profile.settings.draw);
+        if self.start_pool_deal() {
+            self.profile.settings.level = level;
+            self.profile.settings.draw = draw;
+            self.profile.save();
+        } else {
+            self.request_new_deal(DealRequest::Level { level, draw });
+        }
+        self.toast("All progress was reset.", ToastKind::Info);
+    }
+
+    /// Put every preference back to its default and go back to the settings.
+    /// The statistics, the pool, the won deals and the current game are kept.
+    /// `update` applies the default theme on the next frame.
+    fn reset_preferences(&mut self) {
+        self.profile.reset_settings();
+        self.profile.save();
+        self.new_level = self.profile.settings.level;
+        self.new_draw = self.profile.settings.draw;
+        self.modal = Modal::Settings;
+        self.toast("Preferences are back to their defaults.", ToastKind::Info);
+    }
+
     fn begin_game(&mut self, item: PoolItem, state: State) {
         if let Some(old) = &mut self.game {
             if old.touched && !old.recorded && !old.won && old.ended.is_none() {
@@ -474,7 +553,16 @@ impl KlondikeApp {
         let Some(game) = &mut self.game else {
             return;
         };
-        if !game.won || game.recorded {
+        if !game.won {
+            return;
+        }
+        {
+            let mut pool = self.pool.lock().unwrap();
+            if retire_won_deal(&mut pool, game) {
+                pool.save();
+            }
+        }
+        if game.recorded {
             return;
         }
         game.recorded = true;
@@ -1650,13 +1738,9 @@ impl KlondikeApp {
                 ui.add_space(8.0);
                 ui.spinner();
             });
-            ui.add_space(12.0);
-            self.pool_panel(ui, p);
             return;
         }
         self.deal_summary(ui, p);
-        ui.add_space(12.0);
-        self.pool_panel(ui, p);
     }
 
     fn deal_summary(&mut self, ui: &mut Ui, p: &Palette) {
@@ -1721,12 +1805,17 @@ impl KlondikeApp {
         });
     }
 
+    /// How many verified deals are ready per draw mode and level, and what the
+    /// background solver is doing about it. Shown in the Settings dialog.
     fn pool_panel(&mut self, ui: &mut Ui, p: &Palette) {
         let pool = self.pool.lock().unwrap();
         let total = pool.total();
         let counts1 = pool.counts(DRAW_ONE);
         let counts3 = pool.counts(DRAW_THREE);
+        let full = pool.most_needed_draw().is_none();
         drop(pool);
+        // The worker changes the counts without any input from the player.
+        ui.ctx().request_repaint_after(Duration::from_millis(500));
         paper_frame(p).show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.label(theme::body("Solvable deal pool", 12.0, p.ink).strong());
@@ -1760,7 +1849,11 @@ impl KlondikeApp {
             }
             ui.add_space(2.0);
             ui.label(theme::body(
-                "The solver fills the pool in the background while you play.",
+                if full {
+                    "The pool is full. Each deal you win is replaced by a new one."
+                } else {
+                    "The solver is adding deals in the background. Each deal you win is replaced by a new one."
+                },
                 10.0,
                 p.muted,
             ));
@@ -2015,6 +2108,7 @@ impl KlondikeApp {
             Modal::NewDeal => self.modal_new_deal(ctx, p),
             Modal::Stats => self.modal_stats(ctx, p),
             Modal::Settings => self.modal_settings(ctx, p),
+            Modal::ConfirmReset(kind) => self.modal_confirm_reset(ctx, p, kind),
             Modal::Win => self.modal_win(ctx, p),
         }
     }
@@ -2364,6 +2458,7 @@ impl KlondikeApp {
 
     fn modal_settings(&mut self, ctx: &egui::Context, p: &Palette) {
         let mut close = false;
+        let mut reset = None;
         let response = egui::Modal::new(Id::new("modal_settings"))
             .backdrop_color(p.overlay)
             .frame(Self::modal_frame(p))
@@ -2378,123 +2473,217 @@ impl KlondikeApp {
                     close = true;
                 }
                 ui.add_space(8.0);
-                ui.label(theme::small_caps("Appearance", 9.5, p.muted));
-                ui.horizontal(|ui| {
-                    let dark = self.profile.settings.dark;
-                    if ui
-                        .add(egui::Button::new(RichText::new("Light felt").font(theme::sans(12.0)))
-                            .fill(if !dark { p.paper2 } else { p.paper })
-                            .stroke(Stroke::new(1.0_f32, if !dark { p.gold } else { p.line }))
-                            .corner_radius(7)
-                            .min_size(Vec2::new(120.0, 30.0)))
-                        .clicked()
-                    {
-                        self.profile.settings.dark = false;
-                        self.profile.save();
-                    }
-                    if ui
-                        .add(egui::Button::new(RichText::new("Dark felt").font(theme::sans(12.0)))
-                            .fill(if dark { p.paper2 } else { p.paper })
-                            .stroke(Stroke::new(1.0_f32, if dark { p.gold } else { p.line }))
-                            .corner_radius(7)
-                            .min_size(Vec2::new(120.0, 30.0)))
-                        .clicked()
-                    {
-                        self.profile.settings.dark = true;
-                        self.profile.save();
-                    }
-                });
-                ui.add_space(10.0);
-                ui.label(theme::small_caps("Play", 9.5, p.muted));
-                if ui
-                    .checkbox(
-                        &mut self.profile.settings.safe_autoplay,
-                        theme::body("Safe auto-play", 12.0, p.ink),
-                    )
-                    .changed()
-                {
-                    self.profile.save();
-                }
-                ui.label(theme::body(
-                    "Aces, 2s and cards that cannot block a tableau run go up automatically.",
-                    10.5,
-                    p.muted,
-                ));
-                if ui
-                    .checkbox(
-                        &mut self.profile.settings.animations,
-                        theme::body("Card lift and drag preview", 12.0, p.ink),
-                    )
-                    .changed()
-                {
-                    self.profile.save();
-                }
-                ui.add_space(10.0);
-                ui.label(theme::small_caps("Default game", 9.5, p.muted));
-                ui.horizontal(|ui| {
-                    ui.label(theme::body("Draw mode", 12.0, p.ink));
-                    for draw in [DRAW_ONE, DRAW_THREE] {
-                        let label = if draw == DRAW_ONE { "Draw 1" } else { "Draw 3" };
-                        let active = self.profile.settings.draw == draw;
+                // The header and the bottom buttons stay in view; only the options
+                // scroll when the window is too short for all of them.
+                let options_height = (ctx.screen_rect().height() - 220.0).max(120.0);
+                ScrollArea::vertical()
+                    .max_height(options_height)
+                    .show(ui, |ui| {
+                        ui.label(theme::small_caps("Appearance", 9.5, p.muted));
+                        ui.horizontal(|ui| {
+                            let dark = self.profile.settings.dark;
+                            if ui
+                                .add(egui::Button::new(RichText::new("Light felt").font(theme::sans(12.0)))
+                                    .fill(if !dark { p.paper2 } else { p.paper })
+                                    .stroke(Stroke::new(1.0_f32, if !dark { p.gold } else { p.line }))
+                                    .corner_radius(7)
+                                    .min_size(Vec2::new(120.0, 30.0)))
+                                .clicked()
+                            {
+                                self.profile.settings.dark = false;
+                                self.profile.save();
+                            }
+                            if ui
+                                .add(egui::Button::new(RichText::new("Dark felt").font(theme::sans(12.0)))
+                                    .fill(if dark { p.paper2 } else { p.paper })
+                                    .stroke(Stroke::new(1.0_f32, if dark { p.gold } else { p.line }))
+                                    .corner_radius(7)
+                                    .min_size(Vec2::new(120.0, 30.0)))
+                                .clicked()
+                            {
+                                self.profile.settings.dark = true;
+                                self.profile.save();
+                            }
+                        });
+                        ui.add_space(10.0);
+                        ui.label(theme::small_caps("Play", 9.5, p.muted));
                         if ui
-                            .add(
-                                egui::Button::new(
-                                    RichText::new(label)
-                                        .font(theme::sans(12.0))
-                                        .color(if active { p.ink } else { p.muted }),
-                                )
-                                .fill(if active { p.amber_soft } else { p.paper2 })
-                                .stroke(Stroke::new(1.0_f32, p.line_strong))
-                                .corner_radius(7)
-                                .min_size(Vec2::new(80.0, 28.0)),
+                            .checkbox(
+                                &mut self.profile.settings.safe_autoplay,
+                                theme::body("Safe auto-play", 12.0, p.ink),
                             )
-                            .clicked()
+                            .changed()
                         {
-                            self.profile.settings.draw = draw;
-                            self.new_draw = draw;
                             self.profile.save();
                         }
-                    }
-                });
-                ui.horizontal(|ui| {
-                    ui.label(theme::body("Level", 12.0, p.ink));
-                    for level in 1..=5u8 {
-                        let active = self.profile.settings.level == level;
+                        ui.label(theme::body(
+                            "Aces, 2s and cards that cannot block a tableau run go up automatically.",
+                            10.5,
+                            p.muted,
+                        ));
                         if ui
-                            .add(
-                                egui::Button::new(
-                                    RichText::new(level.to_string())
-                                        .font(theme::sans(12.0))
-                                        .color(if active { p.ink } else { p.muted }),
-                                )
-                                .fill(if active { p.amber_soft } else { p.paper2 })
-                                .stroke(Stroke::new(1.0_f32, p.line))
-                                .corner_radius(6)
-                                .min_size(Vec2::new(34.0, 28.0)),
+                            .checkbox(
+                                &mut self.profile.settings.animations,
+                                theme::body("Card lift and drag preview", 12.0, p.ink),
                             )
-                            .clicked()
+                            .changed()
                         {
-                            self.profile.settings.level = level;
-                            self.new_level = level;
                             self.profile.save();
                         }
-                    }
-                });
-                ui.add_space(10.0);
-                ui.separator();
-                ui.label(theme::body(
-                    "Statistics and the solvable deal pool live in your user data folder. Nothing is sent over the network.",
-                    10.5,
-                    p.muted,
-                ));
+                        ui.add_space(10.0);
+                        ui.label(theme::small_caps("Default game", 9.5, p.muted));
+                        ui.horizontal(|ui| {
+                            ui.label(theme::body("Draw mode", 12.0, p.ink));
+                            for draw in [DRAW_ONE, DRAW_THREE] {
+                                let label = if draw == DRAW_ONE { "Draw 1" } else { "Draw 3" };
+                                let active = self.profile.settings.draw == draw;
+                                if ui
+                                    .add(
+                                        egui::Button::new(
+                                            RichText::new(label)
+                                                .font(theme::sans(12.0))
+                                                .color(if active { p.ink } else { p.muted }),
+                                        )
+                                        .fill(if active { p.amber_soft } else { p.paper2 })
+                                        .stroke(Stroke::new(1.0_f32, p.line_strong))
+                                        .corner_radius(7)
+                                        .min_size(Vec2::new(80.0, 28.0)),
+                                    )
+                                    .clicked()
+                                {
+                                    self.profile.settings.draw = draw;
+                                    self.new_draw = draw;
+                                    self.profile.save();
+                                }
+                            }
+                        });
+                        ui.horizontal(|ui| {
+                            ui.label(theme::body("Level", 12.0, p.ink));
+                            for level in 1..=5u8 {
+                                let active = self.profile.settings.level == level;
+                                if ui
+                                    .add(
+                                        egui::Button::new(
+                                            RichText::new(level.to_string())
+                                                .font(theme::sans(12.0))
+                                                .color(if active { p.ink } else { p.muted }),
+                                        )
+                                        .fill(if active { p.amber_soft } else { p.paper2 })
+                                        .stroke(Stroke::new(1.0_f32, p.line))
+                                        .corner_radius(6)
+                                        .min_size(Vec2::new(34.0, 28.0)),
+                                    )
+                                    .clicked()
+                                {
+                                    self.profile.settings.level = level;
+                                    self.new_level = level;
+                                    self.profile.save();
+                                }
+                            }
+                        });
+                        ui.add_space(10.0);
+                        self.pool_panel(ui, p);
+                        ui.add_space(2.0);
+                        ui.label(theme::body(
+                            "Statistics and the solvable deal pool live in your user data folder. Nothing is sent over the network.",
+                            10.5,
+                            p.muted,
+                        ));
+                    });
                 ui.add_space(8.0);
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if button(ui, "Close", true, p, 32.0).clicked() {
-                        close = true;
+                ui.horizontal(|ui| {
+                    if button(ui, "Reset all progress...", false, p, 32.0).clicked() {
+                        reset = Some(ResetKind::Progress);
                     }
+                    if button(ui, "Reset preferences...", false, p, 32.0).clicked() {
+                        reset = Some(ResetKind::Preferences);
+                    }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if button(ui, "Close", true, p, 32.0).clicked() {
+                            close = true;
+                        }
+                    });
                 });
             });
         if close || response.backdrop_response.clicked() {
+            self.modal = Modal::None;
+        } else if let Some(kind) = reset {
+            self.modal = Modal::ConfirmReset(kind);
+        }
+    }
+
+    /// Nothing is reset until the gold button is clicked here. Cancel goes back to the
+    /// settings; the X, a click outside and Esc close the dialog.
+    fn modal_confirm_reset(&mut self, ctx: &egui::Context, p: &Palette, kind: ResetKind) {
+        let (title, subtitle, sections, action) = match kind {
+            ResetKind::Progress => (
+                "Reset all progress?",
+                "This cannot be undone.",
+                [
+                    (
+                        "Erased",
+                        "The list of deals you have won, all statistics and recent games, and the game in progress. The pool goes back to its starter deals and the solver fills it again.",
+                    ),
+                    (
+                        "Kept",
+                        "Your preferences: theme, auto-play, card animation, default draw mode and level.",
+                    ),
+                ],
+                "Reset progress",
+            ),
+            ResetKind::Preferences => (
+                "Reset preferences?",
+                "Your progress is not affected.",
+                [
+                    (
+                        "Back to defaults",
+                        "Theme, auto-play, card animation, default draw mode and level.",
+                    ),
+                    (
+                        "Kept",
+                        "The deals you have won, the deal pool, all statistics and the game in progress.",
+                    ),
+                ],
+                "Reset preferences",
+            ),
+        };
+        let mut close = false;
+        let mut cancel = false;
+        let mut confirm = false;
+        let response = egui::Modal::new(Id::new("modal_confirm_reset"))
+            .backdrop_color(p.overlay)
+            .frame(Self::modal_frame(p))
+            .show(ctx, |ui| {
+                ui.set_width(440.0);
+                if Self::modal_header(ui, title, subtitle, p) {
+                    close = true;
+                }
+                ui.add_space(8.0);
+                for (heading, text) in sections {
+                    ui.label(theme::small_caps(heading, 9.5, p.muted));
+                    ui.label(theme::body(text, 12.0, p.ink));
+                    ui.add_space(6.0);
+                }
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    if button(ui, "Cancel", false, p, 32.0).clicked() {
+                        cancel = true;
+                    }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if button(ui, action, true, p, 32.0).clicked() {
+                            confirm = true;
+                        }
+                    });
+                });
+            });
+        if confirm {
+            match kind {
+                ResetKind::Progress => self.reset_progress(),
+                ResetKind::Preferences => self.reset_preferences(),
+            }
+        } else if cancel {
+            self.modal = Modal::Settings;
+        } else if close || response.backdrop_response.clicked() {
             self.modal = Modal::None;
         }
     }
@@ -2791,12 +2980,12 @@ mod board_tests {
         Rect::from_min_size(Pos2::ZERO, Vec2::new(900.0, 700.0))
     }
 
-    fn game(state: State) -> Game {
+    fn deal_one_item() -> PoolItem {
         let deal = Deal::numbered(1, DRAW_ONE).unwrap().initial_state().unwrap();
         let moves = solve(&deal, SolveConfig::default())
             .solution
             .expect("deal 1 is solvable");
-        let item = PoolItem {
+        PoolItem {
             number: 1,
             draw: DRAW_ONE,
             level: 1,
@@ -2805,7 +2994,12 @@ mod board_tests {
             solution_length: moves.len() as u32,
             solution: solvable_klondike::moves::encode_solution(&moves),
             source: String::new(),
-        };
+        }
+    }
+
+    fn game(state: State) -> Game {
+        let item = deal_one_item();
+        let deal = item.state().unwrap();
         // Start from a real deal, then swap in the position under test.
         let mut game = Game::new(&item, deal).expect("the solution replays");
         game.initial = state.clone();
@@ -2833,6 +3027,53 @@ mod board_tests {
         assert!(!game.won);
         assert!(game.redo());
         assert!(game.won && game.ended.is_some());
+    }
+
+    #[test]
+    fn only_a_won_game_retires_its_deal() {
+        let (state, moves) = two_moves_from_winning();
+        let mut game = game(state);
+        let mut pool = Pool::default();
+        assert!(pool.insert(deal_one_item()));
+
+        // Started, played, undone and restarted: the deal stays.
+        assert!(!retire_won_deal(&mut pool, &game));
+        assert!(game.play(moves[0], false));
+        assert!(!retire_won_deal(&mut pool, &game));
+        assert!(game.undo());
+        assert!(!retire_won_deal(&mut pool, &game));
+        game.restart();
+        assert!(!retire_won_deal(&mut pool, &game));
+        assert!(pool.contains(1, DRAW_ONE));
+
+        for mv in moves {
+            assert!(game.play(mv, false));
+        }
+        game.walkthrough_used = true;
+        assert!(retire_won_deal(&mut pool, &game));
+        assert!(!pool.contains(1, DRAW_ONE));
+
+        // Undoing and redoing the winning move changes nothing more.
+        assert!(game.undo());
+        assert!(!retire_won_deal(&mut pool, &game));
+        assert!(game.redo());
+        assert!(!retire_won_deal(&mut pool, &game));
+        assert!(!pool.contains(1, DRAW_ONE));
+        assert_eq!(pool.won.len(), 1);
+    }
+
+    #[test]
+    fn a_position_without_a_deal_number_is_not_recorded() {
+        let (state, moves) = two_moves_from_winning();
+        let mut game = game(state);
+        game.number = 0;
+        for mv in moves {
+            game.play(mv, false);
+        }
+        let mut pool = Pool::default();
+        assert!(game.won);
+        assert!(!retire_won_deal(&mut pool, &game));
+        assert!(pool.won.is_empty());
     }
 
     #[test]

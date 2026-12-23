@@ -1,4 +1,11 @@
 //! Persistent player profile: settings and statistics.
+//!
+//! Settings are the player's preferences: theme, auto-play, card animations,
+//! default draw mode and default level. Statistics are the game and win
+//! counts, in total and per level, the total time of the won games and the 30
+//! most recent games. `reset_statistics` clears the statistics and keeps the
+//! settings; `reset_settings` does the opposite. Settings and statistics are saved together in `profile.json`; an unreadable file is
+//! copied to `profile.json.bak` before defaults replace it.
 
 use std::fs;
 use std::path::PathBuf;
@@ -106,6 +113,21 @@ impl Profile {
         }
     }
 
+    /// Clear every statistic and recent game, and keep the settings. Does not
+    /// write to the disk.
+    pub fn reset_statistics(&mut self) {
+        *self = Self {
+            settings: self.settings.clone(),
+            ..Self::default()
+        };
+    }
+
+    /// Put every setting back to its default, and keep the statistics. Does not
+    /// write to the disk.
+    pub fn reset_settings(&mut self) {
+        self.settings = Settings::default();
+    }
+
     pub fn win_rate(&self) -> f32 {
         if self.games == 0 {
             0.0
@@ -159,5 +181,57 @@ mod tests {
         let profile = Profile::default();
         assert_eq!(profile.win_rate(), 0.0);
         assert_eq!(profile.average_time(), 0);
+    }
+
+    fn used_profile() -> Profile {
+        Profile {
+            settings: Settings {
+                dark: true,
+                safe_autoplay: false,
+                animations: false,
+                draw: 3,
+                level: 4,
+            },
+            games: 7,
+            wins: 3,
+            total_seconds: 600,
+            wins_by_level: [1, 0, 2, 0, 0],
+            games_by_level: [2, 1, 4, 0, 0],
+            recent: vec![GameRecord {
+                won: true,
+                level: 3,
+                seconds: 200,
+                label: "Solvable deal #1".into(),
+                at_ms: 1,
+            }],
+        }
+    }
+
+    #[test]
+    fn resetting_settings_restores_defaults_and_keeps_statistics() {
+        let mut profile = used_profile();
+        profile.reset_settings();
+
+        let settings = &profile.settings;
+        assert!(!settings.dark && settings.safe_autoplay && settings.animations);
+        assert_eq!((settings.draw, settings.level), (1, 1));
+        assert_eq!((profile.games, profile.wins, profile.total_seconds), (7, 3, 600));
+        assert_eq!(profile.wins_by_level, [1, 0, 2, 0, 0]);
+        assert_eq!(profile.games_by_level, [2, 1, 4, 0, 0]);
+        assert_eq!(profile.recent.len(), 1);
+    }
+
+    #[test]
+    fn a_reset_clears_statistics_and_keeps_settings() {
+        let mut profile = used_profile();
+        profile.reset_statistics();
+
+        assert_eq!((profile.games, profile.wins, profile.total_seconds), (0, 0, 0));
+        assert_eq!(profile.wins_by_level, [0; 5]);
+        assert_eq!(profile.games_by_level, [0; 5]);
+        assert!(profile.recent.is_empty());
+        let settings = &profile.settings;
+        assert!(settings.dark && !settings.safe_autoplay && !settings.animations);
+        assert_eq!((settings.draw, settings.level), (3, 4));
     }
 }
