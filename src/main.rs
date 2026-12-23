@@ -3,8 +3,8 @@
 //! This file is the desktop application: the window, the game in progress
 //! (moves, undo and redo, restart, win detection), the board layout, painting
 //! and input, the sidebar with the deal summary, and the New deal, Statistics,
-//! Settings, Reset confirmation and Win dialogs. The rules, solver, deal pool, statistics and
-//! theme live in the library modules.
+//! Settings, Restart and Reset confirmation and Win dialogs. The rules, solver,
+//! deal pool, statistics and theme live in the library modules.
 //!
 //! Deals come from the pool of verified deals, or are solved on request in a
 //! background thread. When a deal is won, with or without the walkthrough, it
@@ -117,6 +117,7 @@ enum Modal {
     NewDeal,
     Stats,
     Settings,
+    ConfirmRestart,
     ConfirmReset(ResetKind),
     Win,
 }
@@ -1714,10 +1715,7 @@ impl KlondikeApp {
                     self.new_deal_error = None;
                 }
                 if button(ui, "↺ Restart", false, p, 29.0).clicked() && game_ready {
-                    if let Some(game) = &mut self.game {
-                        game.restart();
-                    }
-                    self.save_game();
+                    self.modal = Modal::ConfirmRestart;
                 }
                 let can_redo = self
                     .game
@@ -2218,6 +2216,7 @@ impl KlondikeApp {
             Modal::NewDeal => self.modal_new_deal(ctx, p),
             Modal::Stats => self.modal_stats(ctx, p),
             Modal::Settings => self.modal_settings(ctx, p),
+            Modal::ConfirmRestart => self.modal_confirm_restart(ctx, p),
             Modal::ConfirmReset(kind) => self.modal_confirm_reset(ctx, p, kind),
             Modal::Win => self.modal_win(ctx, p),
         }
@@ -2719,6 +2718,48 @@ impl KlondikeApp {
             self.modal = Modal::None;
         } else if let Some(kind) = reset {
             self.modal = Modal::ConfirmReset(kind);
+        }
+    }
+
+    /// The game restarts only when the gold button is clicked here. Cancel, the X,
+    /// a click outside and Esc go back to the game as it was.
+    fn modal_confirm_restart(&mut self, ctx: &egui::Context, p: &Palette) {
+        let mut close = false;
+        let mut confirm = false;
+        let response = egui::Modal::new(Id::new("modal_confirm_restart"))
+            .backdrop_color(p.overlay)
+            .frame(Self::modal_frame(p))
+            .show(ctx, |ui| {
+                ui.set_width(440.0);
+                if Self::modal_header(ui, "Restart this deal?", "This cannot be undone.", p) {
+                    close = true;
+                }
+                ui.add_space(8.0);
+                ui.label(theme::body(
+                    "The same deal starts over from the beginning. Your moves, the undo history and the playing time are lost.",
+                    12.0,
+                    p.ink,
+                ));
+                ui.add_space(12.0);
+                ui.horizontal(|ui| {
+                    if button(ui, "Cancel", false, p, 32.0).clicked() {
+                        close = true;
+                    }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if button(ui, "Restart", true, p, 32.0).clicked() {
+                            confirm = true;
+                        }
+                    });
+                });
+            });
+        if confirm {
+            if let Some(game) = &mut self.game {
+                game.restart();
+            }
+            self.save_game();
+            self.modal = Modal::None;
+        } else if close || response.backdrop_response.clicked() {
+            self.modal = Modal::None;
         }
     }
 
