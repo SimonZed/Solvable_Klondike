@@ -136,16 +136,8 @@ impl Game {
     fn new(item: &PoolItem, state: State) -> Option<Game> {
         let moves = item.moves().ok()?;
         replay(&state, &moves).ok()?;
-        let label = if item.number == 0 {
-            "Imported position".to_string()
-        } else {
-            item.label()
-        };
-        let source = if item.number == 0 {
-            "Imported".to_string()
-        } else {
-            format!("Solvable · deal #{}", item.number)
-        };
+        let label = item.label();
+        let source = format!("Solvable · deal #{}", item.number);
         Some(Game {
             initial: state.clone(),
             state,

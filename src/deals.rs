@@ -17,7 +17,6 @@ pub enum DealSource {
     Pool,
     Number,
     Random,
-    Import,
 }
 
 impl DealSource {
@@ -26,7 +25,6 @@ impl DealSource {
             DealSource::Pool => "Solvable",
             DealSource::Number => "Numbered",
             DealSource::Random => "Random",
-            DealSource::Import => "Imported",
         }
     }
 }
@@ -86,13 +84,9 @@ impl Deal {
                 None => format!("Solvable deal (seed {})", self.seed),
             },
             DealSource::Random => format!("Random deal (seed {})", self.seed),
-            DealSource::Import => "Imported position".to_string(),
         }
     }
-
-    pub fn source_label(&self) -> &'static str {
-        self.source.label()
-    }}
+}
 
 /// Deterministic shuffle: Fisher-Yates with a SplitMix64 generator.
 pub fn shuffle_for_seed(seed: u64) -> Vec<u8> {
