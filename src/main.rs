@@ -20,6 +20,9 @@
 //! drops the game in progress without recording it and starts a new deal; it
 //! keeps the preferences.
 
+// Release builds run without a console window; debug builds keep it for messages.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::thread;
