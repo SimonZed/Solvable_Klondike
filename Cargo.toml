@@ -1,15 +1,15 @@
 [package]
-name = "klondike-coach"
+name = "solvable-klondike"
 version = "1.0.0"
 edition = "2021"
-description = "Klondike Coach - solitaire training with verified deals"
+description = "Solvable Klondike - a Klondike solitaire game where every deal has a solution"
 
 [lib]
-name = "klondike_coach"
+name = "solvable_klondike"
 path = "src/lib.rs"
 
 [[bin]]
-name = "klondike-coach"
+name = "solvable-klondike"
 path = "src/main.rs"
 
 [dependencies]

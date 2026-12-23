@@ -1,9 +1,9 @@
 //! Developer benchmark: solve a range of deals and report success/time.
 
-use klondike_coach::deals::Deal;
-use klondike_coach::moves::replay;
-use klondike_coach::solver::{solve, SolveConfig};
-use klondike_coach::state::normalize_draw;
+use solvable_klondike::deals::Deal;
+use solvable_klondike::moves::replay;
+use solvable_klondike::solver::{solve, SolveConfig};
+use solvable_klondike::state::normalize_draw;
 use std::time::Instant;
 
 fn main() {

@@ -1,4 +1,4 @@
-//! The Klondike Coach window and all of its screens.
+//! Solvable Klondike: a Klondike solitaire game where every deal is solvable.
 
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::{Arc, Mutex};
@@ -6,27 +6,19 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use eframe::egui::{
-    self, Align, Align2, Color32, CornerRadius, FontId, Frame, Id, Layout, Margin,
-    Pos2, Rect, RichText, ScrollArea, Sense, Stroke, StrokeKind, Ui, Vec2,
+    self, Align, Align2, Color32, CornerRadius, FontId, Frame, Id, Layout, Margin, Pos2, Rect,
+    RichText, ScrollArea, Sense, Stroke, StrokeKind, Ui, Vec2,
 };
 
-use klondike_coach::cards::{self};
-use klondike_coach::coach::{
-    self, Analysis, Hint, HintLevel, PlanPoint,
-};
-use klondike_coach::deals::{new_random_seed, Deal};
-use klondike_coach::difficulty::{self, level_blurb, level_name};
-use klondike_coach::lessons::{self, Lesson, LESSONS};
-use klondike_coach::moves::{
-    apply, auto_play, is_legal, replay, Move,
-};
-use klondike_coach::pool::{
-    start_worker, Pool, PoolItem, WorkerHandle, POOL_TARGETS,
-};
-use klondike_coach::solver::{solve, SolveConfig, SolveResult};
-use klondike_coach::state::{State, DRAW_ONE, DRAW_THREE, TABLEAU_COLUMNS};
-use klondike_coach::stats::Profile;
-use klondike_coach::theme::{self, Palette};
+use solvable_klondike::cards;
+use solvable_klondike::deals::{new_random_seed, Deal};
+use solvable_klondike::difficulty::{level_blurb, level_name};
+use solvable_klondike::moves::{apply, auto_play, is_legal, replay, Move};
+use solvable_klondike::pool::{start_worker, Pool, PoolItem, WorkerHandle, POOL_TARGETS};
+use solvable_klondike::solver::{solve, SolveConfig, SolveResult};
+use solvable_klondike::state::{State, DRAW_ONE, DRAW_THREE, TABLEAU_COLUMNS};
+use solvable_klondike::stats::Profile;
+use solvable_klondike::theme::{self, Palette};
 
 fn main() -> eframe::Result<()> {
     let options = eframe::NativeOptions {
@@ -34,12 +26,12 @@ fn main() -> eframe::Result<()> {
             .with_inner_size([1180.0, 620.0])
             .with_min_inner_size([1000.0, 580.0])
             .with_position([40.0, 40.0])
-            .with_title("Klondike Coach")
+            .with_title("Solvable Klondike")
             .with_icon(std::sync::Arc::new(app_icon())),
         ..Default::default()
     };
     eframe::run_native(
-        "Klondike Coach",
+        "Solvable Klondike",
         options,
         Box::new(|cc| Ok(Box::new(KlondikeApp::new(cc)))),
     )
@@ -85,13 +77,6 @@ fn app_icon() -> egui::IconData {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Tab {
-    Coach,
-    Analysis,
-    Journal,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
 enum NewDealTab {
     ByLevel,
     Numbered,
@@ -104,9 +89,7 @@ enum Modal {
     None,
     NewDeal,
     Stats,
-    Lessons,
     Settings,
-    Abandon,
     Win,
 }
 
@@ -118,44 +101,15 @@ enum Selection {
 }
 
 #[derive(Clone)]
-struct JournalEntry {
-    text: String,
-    auto: bool,
-    alerts: Vec<String>,
-}
-
-#[derive(Clone)]
 struct HistoryEntry {
     before: State,
     after: State,
-    moves: Vec<Move>,
-    journal_start: usize,
-    journal_added: Vec<JournalEntry>,
-}
-
-#[derive(Clone)]
-struct LastMove {
-    text: String,
-    alerts: Vec<String>,
-}
-
-#[derive(Clone)]
-struct HintState {
-    level: HintLevel,
-    hint: Hint,
 }
 
 #[derive(Clone)]
 struct CheckState {
     text: String,
     ok: bool,
-    busy: bool,
-}
-
-#[derive(Clone)]
-struct Walkthrough {
-    moves: Vec<Move>,
-    index: usize,
 }
 
 struct Game {
@@ -166,47 +120,23 @@ struct Game {
     level: u8,
     score: u32,
     solution_length: u32,
-    verified: Vec<Move>,
-    solution: Option<Vec<Move>>,
     history: Vec<HistoryEntry>,
     redo: Vec<HistoryEntry>,
-    journal: Vec<JournalEntry>,
-    alert_history: Vec<String>,
-    last_move: Option<LastMove>,
-    last_player_move: Option<Move>,
     selected: Option<Selection>,
-    hints: u32,
-    errors: u32,
     started: Instant,
     ended: Option<u64>,
     won: bool,
     recorded: bool,
-    /// Abandoned games are over for good: no undo, redo or hints.
-    abandoned: bool,
     /// The player did something in this deal; leaving it then counts as a loss.
     touched: bool,
     walkthrough_used: bool,
     check: CheckState,
-    walkthrough: Option<Walkthrough>,
-    plan: Vec<PlanPoint>,
-    plan_summary: String,
-    analysis: Analysis,
-    hint: Option<HintState>,
-}
-
-struct PlayReport {
-    alerts: Vec<String>,
-    won: bool,
-    auto_played: usize,
-    total_moves: usize,
 }
 
 impl Game {
     fn new(item: &PoolItem, state: State) -> Option<Game> {
         let moves = item.moves().ok()?;
         replay(&state, &moves).ok()?;
-        let analysis = coach::analyze(&state);
-        let (plan, plan_summary) = coach::build_plan(&state, &analysis);
         let label = if item.number == 0 {
             "Imported position".to_string()
         } else {
@@ -215,7 +145,7 @@ impl Game {
         let source = if item.number == 0 {
             "Imported".to_string()
         } else {
-            format!("Verified · deal #{}", item.number)
+            format!("Solvable · deal #{}", item.number)
         };
         Some(Game {
             initial: state.clone(),
@@ -225,34 +155,19 @@ impl Game {
             level: item.level.clamp(1, 5),
             score: item.score,
             solution_length: item.solution_length,
-            verified: moves.clone(),
-            solution: Some(moves),
             history: Vec::new(),
             redo: Vec::new(),
-            journal: Vec::new(),
-            alert_history: Vec::new(),
-            last_move: None,
-            last_player_move: None,
             selected: None,
-            hints: 0,
-            errors: 0,
             started: Instant::now(),
             ended: None,
             won: false,
             recorded: false,
-            abandoned: false,
             touched: false,
             walkthrough_used: false,
             check: CheckState {
                 text: "Winnable".into(),
                 ok: true,
-                busy: false,
             },
-            walkthrough: None,
-            plan,
-            plan_summary,
-            analysis,
-            hint: None,
         })
     }
 
@@ -261,189 +176,75 @@ impl Game {
             .unwrap_or_else(|| self.started.elapsed().as_secs())
     }
 
-    fn recompute(&mut self) {
-        self.analysis = coach::analyze(&self.state);
-        let (plan, summary) = coach::build_plan(&self.state, &self.analysis);
-        self.plan = plan;
-        self.plan_summary = summary;
-    }
-
-    fn play(&mut self, mv: Move, safe_autoplay: bool, no_net: bool) -> Option<PlayReport> {
+    fn play(&mut self, mv: Move, safe_autoplay: bool) -> bool {
         if self.won || self.ended.is_some() || !is_legal(&self.state, &mv) {
-            return None;
+            return false;
         }
-        self.walkthrough = None;
         self.selected = None;
         self.touched = true;
         let before = self.state.clone();
-        let expected = self.solution.as_ref().and_then(|moves| moves.first()).copied();
-        let after = apply(&before, &mv)?;
-        let alerts = coach::move_alerts(
-            &before,
-            &mv,
-            &after,
-            self.last_player_move.as_ref(),
-            expected.as_ref(),
-            no_net,
-        );
-        self.last_player_move = Some(mv);
-        let description = klondike_coach::moves::describe_move(&before, &mv);
-        let journal_start = self.journal.len();
-        self.journal.push(JournalEntry {
-            text: description.clone(),
-            auto: false,
-            alerts: alerts.clone(),
-        });
+        let Some(after) = apply(&before, &mv) else {
+            return false;
+        };
         self.state = after;
-        let mut total_moves = 1usize;
-        let mut auto_played = 0usize;
-        let mut auto_moves: Vec<Move> = Vec::new();
         // A card brought back from the foundation must stay on the tableau long
         // enough to be used.
         if safe_autoplay && !matches!(mv, Move::FoundationToColumn { .. }) {
             let (next, autos) = auto_play(&self.state);
             if !autos.is_empty() {
-                for auto in &autos {
-                    self.journal.push(JournalEntry {
-                        text: format!(
-                            "Auto: {}",
-                            klondike_coach::moves::describe_move(&self.state, auto)
-                        ),
-                        auto: true,
-                        alerts: vec![],
-                    });
-                }
-                auto_moves = autos.clone();
-                auto_played = autos.len();
-                total_moves += auto_played;
                 self.state = next;
             }
         }
-        if !alerts.is_empty() {
-            self.errors += 1;
-            self.alert_history.extend(alerts.clone());
-        }
-        let journal_added = self.journal[journal_start..].to_vec();
-        let remaining = self.remaining_solution(mv, &auto_moves);
-        let mut all_moves = vec![mv];
-        all_moves.extend(auto_moves);
         self.history.push(HistoryEntry {
             before,
             after: self.state.clone(),
-            moves: all_moves,
-            journal_start,
-            journal_added,
         });
         self.redo.clear();
-        self.last_move = Some(LastMove {
-            text: description,
-            alerts: alerts.clone(),
-        });
-        self.check = if remaining.is_some() {
-            CheckState {
-                text: "Winnable".into(),
-                ok: true,
-                busy: false,
-            }
-        } else {
-            CheckState {
-                text: "Checking…".into(),
-                ok: false,
-                busy: true,
-            }
+        self.check = CheckState {
+            text: "In play".into(),
+            ok: true,
         };
-        self.solution = remaining;
-        self.hint = None;
-        self.recompute();
         if self.state.is_won() {
             self.won = true;
             self.ended = Some(self.elapsed());
             self.check = CheckState {
                 text: "Won".into(),
                 ok: true,
-                busy: false,
             };
         }
-        Some(PlayReport {
-            alerts,
-            won: self.state.is_won(),
-            auto_played,
-            total_moves,
-        })
-    }
-
-    /// What is left of the known solution after the player followed its next
-    /// move. It is replayed from the new position, so it is only kept when it
-    /// still wins, auto-played cards included.
-    fn remaining_solution(&self, mv: Move, autos: &[Move]) -> Option<Vec<Move>> {
-        let mut rest = self.solution.as_ref()?.clone();
-        if rest.first() != Some(&mv) {
-            return None;
-        }
-        rest.remove(0);
-        for auto in autos {
-            if let Some(at) = rest.iter().position(|next| next == auto) {
-                rest.remove(at);
-            }
-        }
-        replay(&self.state, &rest).ok()?;
-        Some(rest)
+        true
     }
 
     fn undo(&mut self) -> bool {
-        if self.abandoned {
-            return false;
-        }
         let Some(entry) = self.history.pop() else {
             return false;
         };
         self.state = entry.before.clone();
-        self.journal.truncate(entry.journal_start);
         self.redo.push(entry);
-        self.solution = None;
-        self.hint = None;
-        self.last_move = None;
-        self.last_player_move = None;
         self.ended = None;
         self.won = false;
         self.check = CheckState {
-            text: "Not checked".into(),
-            ok: false,
-            busy: false,
+            text: "In play".into(),
+            ok: true,
         };
         self.selected = None;
-        self.recompute();
         true
     }
 
     fn redo(&mut self) -> bool {
-        if self.abandoned {
-            return false;
-        }
         let Some(entry) = self.redo.pop() else {
             return false;
         };
         self.state = entry.after.clone();
-        self.journal.extend(entry.journal_added.clone());
         self.history.push(entry);
-        self.solution = None;
-        self.hint = None;
         self.selected = None;
-        self.walkthrough = None;
         self.check = CheckState {
-            text: "Not checked".into(),
-            ok: false,
-            busy: false,
+            text: "In play".into(),
+            ok: true,
         };
-        self.recompute();
         if self.state.is_won() {
             self.won = true;
             self.ended = Some(self.elapsed());
-            self.check = CheckState {
-                text: "Won".into(),
-                ok: true,
-                busy: false,
-            };
         }
         true
     }
@@ -452,103 +253,15 @@ impl Game {
         self.state = self.initial.clone();
         self.history.clear();
         self.redo.clear();
-        self.journal.clear();
-        self.alert_history.clear();
-        self.last_move = None;
-        self.last_player_move = None;
         self.selected = None;
-        self.hints = 0;
-        self.errors = 0;
         self.started = Instant::now();
         self.ended = None;
         self.won = false;
         self.walkthrough_used = false;
-        self.solution = Some(self.verified.clone());
-        self.hint = None;
         self.check = CheckState {
             text: "Winnable".into(),
             ok: true,
-            busy: false,
         };
-        self.walkthrough = None;
-        self.recompute();
-    }
-
-    fn start_walkthrough(&mut self, moves: Vec<Move>) {
-        if moves.is_empty() {
-            return;
-        }
-        self.walkthrough_used = true;
-        self.touched = true;
-        self.selected = None;
-        self.walkthrough = Some(Walkthrough { moves, index: 0 });
-    }
-
-    fn walk_next(&mut self) -> Option<PlayReport> {
-        let walk = self.walkthrough.clone()?;
-        if walk.index >= walk.moves.len() {
-            return None;
-        }
-        let mv = walk.moves[walk.index];
-        if !is_legal(&self.state, &mv) {
-            self.walkthrough = None;
-            return None;
-        }
-        let before = self.state.clone();
-        let after = apply(&before, &mv)?;
-        let journal_start = self.journal.len();
-        self.journal.push(JournalEntry {
-            text: format!(
-                "Walkthrough: {}",
-                klondike_coach::moves::describe_move(&before, &mv)
-            ),
-            auto: true,
-            alerts: vec![],
-        });
-        self.state = after;
-        self.solution = None;
-        self.hint = None;
-        // The redo stack belongs to the line of play this step just left.
-        self.redo.clear();
-        self.history.push(HistoryEntry {
-            before,
-            after: self.state.clone(),
-            moves: vec![mv],
-            journal_start,
-            journal_added: self.journal[journal_start..].to_vec(),
-        });
-        self.recompute();
-        let index = (walk.index + 1).min(walk.moves.len());
-        self.walkthrough = Some(Walkthrough {
-            moves: walk.moves,
-            index,
-        });
-        if self.state.is_won() {
-            self.won = true;
-            self.ended = Some(self.elapsed());
-        }
-        Some(PlayReport {
-            alerts: vec![],
-            won: self.state.is_won(),
-            auto_played: 1,
-            total_moves: 1,
-        })
-    }
-
-    fn walk_prev(&mut self) -> bool {
-        // Never step back past the position the walkthrough started from: the
-        // remaining moves would no longer match the board.
-        if self.walkthrough.as_ref().map_or(true, |walk| walk.index == 0) {
-            return false;
-        }
-        if self.undo() {
-            if let Some(walk) = &mut self.walkthrough {
-                walk.index = walk.index.saturating_sub(1);
-            }
-            true
-        } else {
-            false
-        }
     }
 }
 
@@ -561,31 +274,8 @@ struct DealOutcome {
     state: State,
 }
 
-#[derive(Clone, Copy, Default)]
-struct SolveWants {
-    refresh: bool,
-    hint: Option<HintLevel>,
-    walkthrough: bool,
-    check: bool,
-}
-
-impl SolveWants {
-    fn any(&self) -> bool {
-        self.refresh || self.hint.is_some() || self.walkthrough || self.check
-    }
-    fn merge(&mut self, other: SolveWants) {
-        self.refresh |= other.refresh;
-        self.check |= other.check;
-        self.walkthrough |= other.walkthrough;
-        if other.hint.is_some() {
-            self.hint = other.hint;
-        }
-    }
-}
-
 struct SolveJob {
     rx: Receiver<(State, SolveResult)>,
-    wants: SolveWants,
 }
 
 #[derive(Clone)]
@@ -607,7 +297,6 @@ struct KlondikeApp {
     pool: Arc<Mutex<Pool>>,
     worker: Option<WorkerHandle>,
     game: Option<Game>,
-    tab: Tab,
     modal: Modal,
     new_deal_tab: NewDealTab,
     new_level: u8,
@@ -617,17 +306,10 @@ struct KlondikeApp {
     new_deal_error: Option<String>,
     pending_deal: Option<PendingDeal>,
     solve_job: Option<SolveJob>,
-    queued: SolveWants,
     pool_cursor: usize,
     toasts: Vec<Toast>,
-    lesson_open: Option<u8>,
-    lesson_answers: Vec<Option<usize>>,
-    lesson_result: Option<(usize, usize)>,
-    started_once: bool,
     last_dark: bool,
     drag_pos: Option<Pos2>,
-    walk_playing: bool,
-    walk_last_step: Instant,
 }
 
 impl KlondikeApp {
@@ -655,7 +337,6 @@ impl KlondikeApp {
             pool,
             worker,
             game: None,
-            tab: Tab::Coach,
             modal: Modal::None,
             new_deal_tab: NewDealTab::ByLevel,
             number_text: String::new(),
@@ -663,17 +344,10 @@ impl KlondikeApp {
             new_deal_error: None,
             pending_deal: None,
             solve_job: None,
-            queued: SolveWants::default(),
             // A random start, so each launch does not deal the same cards.
             pool_cursor: (new_random_seed() >> 32) as usize,
             toasts: Vec::new(),
-            lesson_open: None,
-            lesson_answers: Vec::new(),
-            lesson_result: None,
-            started_once: false,
             drag_pos: None,
-            walk_playing: false,
-            walk_last_step: Instant::now(),
         };
         if !app.start_pool_deal() {
             app.request_new_deal(DealRequest::Level {
@@ -681,7 +355,6 @@ impl KlondikeApp {
                 draw: app.new_draw,
             });
         }
-        app.started_once = true;
         app
     }
 
@@ -728,11 +401,8 @@ impl KlondikeApp {
             if old.touched && !old.recorded && !old.won && old.ended.is_none() {
                 old.recorded = true;
                 let label = old.label.clone();
-                let alerts = old.alert_history.clone();
-                let (level, seconds, hints, errors) =
-                    (old.level, old.elapsed(), old.hints, old.errors);
-                self.profile
-                    .record(false, level, seconds, hints, errors, label, &alerts);
+                let (level, seconds) = (old.level, old.elapsed());
+                self.profile.record(false, level, seconds, label);
             }
         }
         let Some(game) = Game::new(&item, state) else {
@@ -743,14 +413,11 @@ impl KlondikeApp {
         let label = game.label.clone();
         self.game = Some(game);
         self.modal = Modal::None;
-        self.tab = Tab::Coach;
-        self.solve_job = None;
-        self.queued = SolveWants::default();
         self.new_deal_error = None;
         self.profile.settings.level = level;
         self.profile.settings.draw = item.draw;
         self.profile.save();
-        self.toast(format!("{} · verified", label), ToastKind::Good);
+        self.toast(format!("{} · solvable", label), ToastKind::Good);
     }
 
     fn request_new_deal(&mut self, request: DealRequest) {
@@ -786,7 +453,7 @@ impl KlondikeApp {
                         if self.game.is_none() {
                             self.modal = Modal::NewDeal;
                         }
-                        self.toast("The deal could not be verified.", ToastKind::Warn);
+                        self.toast("That deal could not be verified.", ToastKind::Warn);
                     }
                 }
             }
@@ -798,48 +465,14 @@ impl KlondikeApp {
         }
     }
 
-    fn request_solve(&mut self, wants: SolveWants) {
-        if self.game.is_none() {
-            return;
-        }
-        if self.solve_job.is_some() {
-            self.queued.merge(wants);
-            return;
-        }
-        let Some(game) = &self.game else {
-            return;
-        };
-        if game.won {
-            return;
-        }
-        let state = game.state.clone();
-        let (tx, rx) = mpsc::channel();
-        thread::spawn(move || {
-            let result = solve(
-                &state,
-                SolveConfig {
-                    max_nodes: 110_000,
-                    max_ms: 2_400,
-                },
-            );
-            let _ = tx.send((state, result));
-        });
-        self.solve_job = Some(SolveJob { rx, wants });
-    }
-
     fn poll_solve(&mut self) {
         let Some(job) = &self.solve_job else {
             return;
         };
         match job.rx.try_recv() {
-            Ok((state, result)) => {
-                let wants = job.wants;
+            Ok((state, _result)) => {
                 self.solve_job = None;
-                self.apply_solve(state, result, wants);
-                if self.queued.any() && self.solve_job.is_none() {
-                    let wants = std::mem::take(&mut self.queued);
-                    self.request_solve(wants);
-                }
+                let _ = state;
             }
             Err(TryRecvError::Empty) => {}
             Err(TryRecvError::Disconnected) => {
@@ -848,215 +481,23 @@ impl KlondikeApp {
         }
     }
 
-    fn apply_solve(&mut self, solved: State, result: SolveResult, wants: SolveWants) {
-        let mut toast_text: Option<String> = None;
-        let Some(game) = &mut self.game else {
-            return;
-        };
-        // Compare the positions themselves: the solver's moves name columns, so
-        // a position with two columns swapped is not good enough.
-        if game.state != solved {
-            return;
-        }
-        // A search that runs out of budget does not erase a solution already
-        // known for this position, such as the verified one of a fresh deal.
-        let known = game
-            .solution
-            .clone()
-            .or_else(|| (game.state == game.initial).then(|| game.verified.clone()));
-        let solution = result
-            .solution
-            .into_iter()
-            .chain(known)
-            .find(|moves| replay(&game.state, moves).is_ok());
-        let has_solution = solution.is_some();
-        if has_solution {
-            game.solution = solution.clone();
-            game.check = CheckState {
-                text: "Winnable".into(),
-                ok: true,
-                busy: false,
-            };
-        } else {
-            game.solution = None;
-            if wants.refresh || wants.check {
-                game.check = CheckState {
-                    text: "Uncertain".into(),
-                    ok: false,
-                    busy: false,
-                };
-            }
-        }
-
-        if let Some(level) = wants.hint {
-            if let Some(moves) = &solution {
-                let hint = coach::build_hint(
-                    &game.state,
-                    Some(moves),
-                    level,
-                    &game.analysis,
-                );
-                game.hint = Some(HintState { level, hint });
-            } else {
-                game.hint = Some(HintState {
-                    level,
-                    hint: Hint {
-                        text: "No solution found within the search budget. The analysis is uncertain."
-                            .into(),
-                        mv: None,
-                        labels: vec![],
-                    },
-                });
-            }
-        }
-        if wants.walkthrough {
-            if let Some(moves) = solution {
-                game.start_walkthrough(moves);
-                self.walk_playing = false;
-            } else {
-                game.walkthrough = None;
-                toast_text = Some(
-                    "No walkthrough is available from this position within the search budget."
-                        .to_string(),
-                );
-            }
-        }
-        if wants.check && !has_solution {
-            game.check = CheckState {
-                text: "Uncertain".into(),
-                ok: false,
-                busy: false,
-            };
-        }
-        if let Some(text) = toast_text {
-            self.toast(text, ToastKind::Warn);
-        }
-    }
-
-    fn ask_hint(&mut self, level: HintLevel) {
-        let Some(game) = &mut self.game else {
-            return;
-        };
-        if game.won || game.ended.is_some() {
-            return;
-        }
-        game.hints += 1;
-        game.touched = true;
-        if let Some(solution) = &game.solution {
-            let hint = coach::build_hint(&game.state, Some(solution), level, &game.analysis);
-            game.hint = Some(HintState { level, hint });
-            return;
-        }
-        match level {
-            HintLevel::Light => {
-                let column = coach::focus_text(&game.analysis);
-                game.hint = Some(HintState {
-                    level,
-                    hint: Hint {
-                        text: format!("Look at {}.", column),
-                        mv: None,
-                        labels: vec![],
-                    },
-                });
-            }
-            HintLevel::Medium => {
-                let text = game
-                    .plan
-                    .first()
-                    .map(|point| point.text.clone())
-                    .unwrap_or_else(|| "Focus on the low cards first.".into());
-                game.hint = Some(HintState {
-                    level,
-                    hint: Hint {
-                        text,
-                        mv: None,
-                        labels: vec!["Plan".into()],
-                    },
-                });
-            }
-            HintLevel::Full => {
-                game.hint = Some(HintState {
-                    level,
-                    hint: Hint {
-                        text: "The coach is looking for a solution from this position…".into(),
-                        mv: None,
-                        labels: vec![],
-                    },
-                });
-                self.request_solve(SolveWants {
-                    hint: Some(level),
-                    ..Default::default()
-                });
-            }
-        }
-    }
-
-    fn start_walkthrough_click(&mut self) {
-        let Some(game) = &mut self.game else {
-            return;
-        };
-        if let Some(solution) = &game.solution {
-            let moves = solution.clone();
-            game.start_walkthrough(moves);
-            self.walk_playing = false;
-        } else if game.state == game.initial {
-            let moves = game.verified.clone();
-            game.start_walkthrough(moves);
-            self.walk_playing = false;
-        } else {
-            self.toast("Looking for a solution from this position…", ToastKind::Info);
-            self.request_solve(SolveWants {
-                walkthrough: true,
-                ..Default::default()
-            });
-        }
-    }
-
     fn handle_win(&mut self) {
         let Some(game) = &mut self.game else {
             return;
         };
-        if !game.won {
+        if !game.won || game.recorded {
             return;
         }
-        if !game.recorded {
-            game.recorded = true;
-            let walkthrough = game.walkthrough_used;
-            let alerts = game.alert_history.clone();
-            let label = game.label.clone();
-            let (level, seconds, hints, errors) =
-                (game.level, game.elapsed(), game.hints, game.errors);
-            if !walkthrough {
-                self.profile
-                    .record(true, level, seconds, hints, errors, label, &alerts);
-            }
+        game.recorded = true;
+        let walkthrough = game.walkthrough_used;
+        let label = game.label.clone();
+        let (level, seconds) = (game.level, game.elapsed());
+        if !walkthrough {
+            self.profile.record(true, level, seconds, label);
         }
         if self.modal == Modal::None {
             self.modal = Modal::Win;
         }
-    }
-
-    fn abandon(&mut self) {
-        let Some(game) = &mut self.game else {
-            return;
-        };
-        if !game.recorded {
-            game.recorded = true;
-            let label = game.label.clone();
-            let alerts = game.alert_history.clone();
-            let (level, seconds, hints, errors) =
-                (game.level, game.elapsed(), game.hints, game.errors);
-            self.profile
-                .record(false, level, seconds, hints, errors, label, &alerts);
-        }
-        game.ended = Some(game.elapsed());
-        game.won = false;
-        game.abandoned = true;
-        game.selected = None;
-        game.walkthrough = None;
-        self.walk_playing = false;
-        self.modal = Modal::NewDeal;
-        self.new_deal_error = None;
     }
 
     fn handle_hit(&mut self, hit: Hit) {
@@ -1146,7 +587,10 @@ impl KlondikeApp {
                         }
                         _ => {
                             if !self.move_selection_to_column(column) {
-                                if state.movable_run(column, state.columns[column].len().saturating_sub(index)) {
+                                if state.movable_run(
+                                    column,
+                                    state.columns[column].len().saturating_sub(index),
+                                ) {
                                     self.select_run(column, index);
                                 } else {
                                     self.toast(
@@ -1157,7 +601,9 @@ impl KlondikeApp {
                             }
                         }
                     }
-                } else if state.movable_run(column, state.columns[column].len().saturating_sub(index)) {
+                } else if state
+                    .movable_run(column, state.columns[column].len().saturating_sub(index))
+                {
                     self.select_run(column, index);
                 } else {
                     self.toast("That card is not part of a movable run.", ToastKind::Info);
@@ -1216,34 +662,26 @@ impl KlondikeApp {
 
     fn play_move(&mut self, mv: Move) {
         let safe = self.profile.settings.safe_autoplay;
-        let no_net = self.profile.settings.no_net;
-        let Some(report) = self
-            .game
-            .as_mut()
-            .and_then(|game| game.play(mv, safe, no_net))
-        else {
+        let Some(game) = self.game.as_mut() else {
             return;
         };
-        if !report.alerts.is_empty() {
-            self.toast(report.alerts[0].clone(), ToastKind::Warn);
-        }
-        if report.won {
+        if game.play(mv, safe) && game.won {
             self.handle_win();
-        } else {
-            self.request_solve(SolveWants {
-                refresh: true,
-                ..Default::default()
-            });
         }
     }
 
-    fn complete_walkthrough_move(&mut self) {
-        let Some(report) = self.game.as_mut().and_then(|game| game.walk_next()) else {
-            self.walk_playing = false;
+    fn undo_move(&mut self) {
+        let Some(game) = &mut self.game else {
             return;
         };
-        if report.won {
-            self.walk_playing = false;
+        game.undo();
+    }
+
+    fn redo_move(&mut self) {
+        let Some(game) = &mut self.game else {
+            return;
+        };
+        if game.redo() && game.won {
             self.handle_win();
         }
     }
@@ -1573,7 +1011,7 @@ fn paint_board(
         painter.text(
             panel.center(),
             Align2::CENTER_CENTER,
-            "Preparing a verified deal…",
+            "Preparing a solvable deal…",
             theme::serif(22.0),
             p.gold_soft,
         );
@@ -1589,8 +1027,7 @@ fn paint_board(
     );
 
     // Stock.
-    if let Some(&top) = state.stock.last() {
-        let _ = top;
+    if state.stock.last().is_some() {
         let outline = matches!(hover, Some(Hit::Stock));
         paint_card_back(painter, layout.stock, p, outline);
         let count = state.stock.len();
@@ -1729,15 +1166,9 @@ fn draw_metrics(painter: &egui::Painter, rect: Rect, game: Option<&Game>, p: &Pa
     };
     let items = [
         ("MOVES", game.history.len().to_string(), p.gold_soft),
+        ("TIME", format_time(game.elapsed()), p.gold_soft),
         (
-            "TIME",
-            coach::format_time(game.elapsed()),
-            p.gold_soft,
-        ),
-        ("HINTS", game.hints.to_string(), p.gold_soft),
-        ("SLIPS", game.errors.to_string(), p.gold_soft),
-        (
-            "CHECK",
+            "STATUS",
             game.check.text.clone(),
             if game.check.ok { p.green } else { p.amber },
         ),
@@ -1760,6 +1191,11 @@ fn draw_metrics(painter: &egui::Painter, rect: Rect, game: Option<&Game>, p: &Pa
             *color,
         );
     }
+}
+
+fn format_time(seconds: u64) -> String {
+    let minutes = seconds / 60;
+    format!("{}:{:02}", minutes, seconds % 60)
 }
 
 fn button(ui: &mut Ui, text: &str, primary: bool, p: &Palette, height: f32) -> egui::Response {
@@ -1834,23 +1270,6 @@ fn paper_frame(p: &Palette) -> Frame {
         .inner_margin(Margin::same(16))
 }
 
-fn card_tag(ui: &mut Ui, card: u8, p: &Palette) {
-    let color = if cards::is_red(card) { p.red } else { p.ink };
-    Frame::new()
-        .fill(p.paper2)
-        .stroke(Stroke::new(1.0_f32, p.line))
-        .corner_radius(5)
-        .inner_margin(Margin::symmetric(6, 1))
-        .show(ui, |ui| {
-            ui.label(
-                RichText::new(cards::symbol(card))
-                    .font(theme::sans(12.0))
-                    .color(color)
-                    .strong(),
-            );
-        });
-}
-
 fn section_head(ui: &mut Ui, title: &str, note: &str, p: &Palette) {
     ui.horizontal(|ui| {
         ui.label(theme::heading(title, 15.0, p.ink));
@@ -1869,7 +1288,10 @@ fn progress_bar(ui: &mut Ui, width: f32, fraction: f32, p: &Palette, height: f32
         CornerRadius::same((height / 2.0) as u8),
         p.line,
     );
-    let fill = Rect::from_min_size(rect.min, Vec2::new(rect.width() * fraction.clamp(0.0, 1.0), rect.height()));
+    let fill = Rect::from_min_size(
+        rect.min,
+        Vec2::new(rect.width() * fraction.clamp(0.0, 1.0), rect.height()),
+    );
     ui.painter().rect_filled(
         fill,
         CornerRadius::same((height / 2.0) as u8),
@@ -1902,9 +1324,9 @@ impl KlondikeApp {
             ui.add_space(2.0);
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
-                ui.label(theme::heading("Klondike", 21.0, Color32::from_rgb(0xf5, 0xef, 0xe2)));
+                ui.label(theme::heading("Solvable", 21.0, Color32::from_rgb(0xf5, 0xef, 0xe2)));
                 ui.label(
-                    RichText::new("Coach")
+                    RichText::new("Klondike")
                         .font(theme::serif(18.0))
                         .color(p.gold_soft)
                         .italics(),
@@ -1935,10 +1357,6 @@ impl KlondikeApp {
                 if ghost_button(ui, "Settings", p, 30.0).clicked() {
                     self.modal = Modal::Settings;
                 }
-                if ghost_button(ui, "Lessons", p, 30.0).clicked() {
-                    self.modal = Modal::Lessons;
-                    self.lesson_open = None;
-                }
                 if ghost_button(ui, "Statistics", p, 30.0).clicked() {
                     self.modal = Modal::Stats;
                 }
@@ -1951,15 +1369,6 @@ impl KlondikeApp {
         let screen_h = ui.ctx().screen_rect().height();
         let board_h = (screen_h - 150.0).clamp(540.0, 760.0);
         self.board(ui, width, board_h, p);
-        if self
-            .game
-            .as_ref()
-            .and_then(|game| game.walkthrough.as_ref())
-            .is_some()
-        {
-            ui.add_space(8.0);
-            self.walkthrough_bar(ui, p);
-        }
         ui.add_space(14.0);
         self.memo(ui, p);
     }
@@ -2118,32 +1527,20 @@ impl KlondikeApp {
                     self.modal = Modal::NewDeal;
                     self.new_deal_error = None;
                 }
-                if ghost_button(ui, "⚑ Abandon", p, 29.0).clicked() && game_ready {
-                    self.modal = Modal::Abandon;
-                }
-                if button(ui, "▶ Solution", false, p, 29.0).clicked() && game_ready {
-                    self.start_walkthrough_click();
-                }
                 if button(ui, "↺ Restart", false, p, 29.0).clicked() && game_ready {
                     if let Some(game) = &mut self.game {
                         game.restart();
                     }
-                    self.walk_playing = false;
-                    self.solve_job = None;
-                    self.queued = SolveWants::default();
-                }
-                if button(ui, "✦ Hint", false, p, 29.0).clicked() && game_ready {
-                    self.ask_hint(HintLevel::Medium);
                 }
                 let can_redo = self
                     .game
                     .as_ref()
-                    .map(|game| !game.abandoned && !game.redo.is_empty())
+                    .map(|game| !game.redo.is_empty())
                     .unwrap_or(false);
                 let can_undo = self
                     .game
                     .as_ref()
-                    .map(|game| !game.abandoned && !game.history.is_empty())
+                    .map(|game| !game.history.is_empty())
                     .unwrap_or(false);
                 if quiet_button(ui, "↷ Redo", can_redo, p, 29.0).clicked() && can_redo {
                     self.redo_move();
@@ -2153,39 +1550,6 @@ impl KlondikeApp {
                 }
             });
         });
-    }
-
-    fn undo_move(&mut self) {
-        let Some(game) = &mut self.game else {
-            return;
-        };
-        if !game.undo() {
-            return;
-        }
-        game.walkthrough = None;
-        self.walk_playing = false;
-        self.request_solve(SolveWants {
-            refresh: true,
-            ..Default::default()
-        });
-    }
-
-    fn redo_move(&mut self) {
-        let Some(game) = &mut self.game else {
-            return;
-        };
-        if !game.redo() {
-            return;
-        }
-        self.walk_playing = false;
-        if game.won {
-            self.handle_win();
-        } else {
-            self.request_solve(SolveWants {
-                refresh: true,
-                ..Default::default()
-            });
-        }
     }
 
     /// A drag only ever moves what was picked up: an earlier click selection
@@ -2219,7 +1583,9 @@ impl KlondikeApp {
         };
         let mv = match sel {
             Selection::Waste => Move::WasteToFoundation,
-            Selection::Column { column, count } if count == 1 => Move::ColumnToFoundation(column),
+            Selection::Column { column, count } if count == 1 => {
+                Move::ColumnToFoundation(column)
+            }
             // Dropped back where it came from.
             Selection::Foundation(_) => return,
             _ => {
@@ -2255,45 +1621,15 @@ impl KlondikeApp {
 
     fn memo(&mut self, ui: &mut Ui, p: &Palette) {
         paper_frame(p).show(ui, |ui| {
-            section_head(
-                ui,
-                "Player's memo",
-                "Three habits that change everything",
-                p,
-            );
-            ui.add_space(8.0);
-            let width = ui.available_width();
-            let items = [
-                (
-                    "Free the low cards",
-                    "A freed Ace opens a whole suit. Count the cards covering it.",
-                ),
-                (
-                    "Turn a card face up",
-                    "When two moves look equal, prefer the one that reveals a hidden card.",
-                ),
-                (
-                    "Save an empty column",
-                    "An empty column holds a King and lets long runs move. Spend it deliberately.",
-                ),
-            ];
-            if width > 760.0 {
-                ui.columns(3, |columns| {
-                    for (index, (title, text)) in items.iter().enumerate() {
-                        memo_item(&mut columns[index], index + 1, title, text, p);
-                    }
-                });
-            } else {
-                for (index, (title, text)) in items.iter().enumerate() {
-                    memo_item(ui, index + 1, title, text, p);
-                }
-            }
-            ui.add_space(10.0);
+            section_head(ui, "Controls", "", p);
+            ui.add_space(6.0);
             ui.horizontal_wrapped(|ui| {
                 for (key, text) in [
+                    ("Click", "select a card, click again to move"),
+                    ("Double-click", "send to the foundation"),
+                    ("Drag", "drop a card or run on a column"),
                     ("Ctrl+Z", "undo"),
                     ("Ctrl+Y", "redo"),
-                    ("H", "hint"),
                     ("N", "new deal"),
                 ] {
                     Frame::new()
@@ -2316,7 +1652,7 @@ impl KlondikeApp {
     fn sidebar(&mut self, ui: &mut Ui, p: &Palette) {
         if self.game.is_none() {
             paper_frame(p).show(ui, |ui| {
-                ui.label(theme::heading("Preparing your first verified deal", 19.0, p.ink));
+                ui.label(theme::heading("Preparing your first solvable deal", 19.0, p.ink));
                 ui.label(theme::body(
                     "The solver is checking a deal before it is offered.",
                     13.0,
@@ -2331,8 +1667,6 @@ impl KlondikeApp {
         }
         self.deal_summary(ui, p);
         ui.add_space(12.0);
-        self.coach_panel(ui, p);
-        ui.add_space(12.0);
         self.pool_panel(ui, p);
     }
 
@@ -2344,7 +1678,6 @@ impl KlondikeApp {
         let score = game.score;
         let label = game.label.clone();
         let solution_length = game.solution_length;
-        let face_down = game.analysis.total_face_down;
         let source = game.source.clone();
         paper_frame(p).show(ui, |ui| {
             ui.horizontal_top(|ui| {
@@ -2392,410 +1725,11 @@ impl KlondikeApp {
             ui.add_space(8.0);
             ui.separator();
             ui.add_space(4.0);
-            ui.columns(3, |columns| {
+            ui.columns(2, |columns| {
                 meta_cell(&mut columns[0], "SOLUTION", &format!("{} moves", solution_length), p);
-                meta_cell(&mut columns[1], "FACE DOWN", &face_down.to_string(), p);
-                meta_cell(&mut columns[2], "SOURCE", &source, p);
+                meta_cell(&mut columns[1], "SOURCE", &source, p);
             });
         });
-    }
-
-    fn coach_panel(&mut self, ui: &mut Ui, p: &Palette) {
-        paper_frame(p).show(ui, |ui| {
-            let tab = self.tab;
-            ui.horizontal(|ui| {
-                let width = (ui.available_width() - 8.0) / 3.0;
-                for (label, value) in [
-                    ("Coach", Tab::Coach),
-                    ("Analysis", Tab::Analysis),
-                    ("Journal", Tab::Journal),
-                ] {
-                    let active = tab == value;
-                    let response = ui.add_sized(
-                        Vec2::new(width, 30.0),
-                        egui::Button::new(
-                            RichText::new(label)
-                                .font(theme::sans(12.0))
-                                .color(if active { p.ink } else { p.muted })
-                                .strong(),
-                        )
-                        .fill(if active { p.paper2 } else { p.paper })
-                        .stroke(Stroke::new(
-                            1.0_f32,
-                            if active { p.gold } else { p.line },
-                        ))
-                        .corner_radius(7),
-                    );
-                    if response.clicked() {
-                        self.tab = value;
-                    }
-                }
-            });
-            ui.add_space(8.0);
-            match tab {
-                Tab::Coach => self.coach_tab(ui, p),
-                Tab::Analysis => self.analysis_tab(ui, p),
-                Tab::Journal => self.journal_tab(ui, p),
-            }
-        });
-    }
-
-    fn coach_tab(&mut self, ui: &mut Ui, p: &Palette) {
-        let Some(game) = &self.game else {
-            return;
-        };
-        let summary = game.plan_summary.clone();
-        let plan = game.plan.clone();
-        let last_move = game.last_move.clone();
-        let hint = game.hint.clone();
-        let check = game.check.clone();
-        ui.horizontal(|ui| {
-            ui.label(theme::heading("Game plan", 15.0, p.ink));
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.label(theme::body("cards in sight only", 9.5, p.muted));
-            });
-        });
-        ui.add(
-            egui::Label::new(theme::body(summary, 10.0, p.muted)).wrap(),
-        );
-        ui.add_space(4.0);
-        for (index, point) in plan.iter().enumerate() {
-            Frame::new()
-                .fill(p.paper2)
-                .stroke(Stroke::new(1.0_f32, p.line))
-                .corner_radius(9)
-                .inner_margin(Margin::symmetric(10, 8))
-                .show(ui, |ui| {
-                    ui.horizontal_top(|ui| {
-                        let (badge, _) =
-                            ui.allocate_exact_size(Vec2::new(20.0, 20.0), Sense::hover());
-                        ui.painter().circle_filled(badge.center(), 9.0, p.amber_soft);
-                        ui.painter().text(
-                            badge.center(),
-                            Align2::CENTER_CENTER,
-                            (index + 1).to_string(),
-                            theme::sans(10.0),
-                            p.amber,
-                        );
-                        ui.add(
-                            egui::Label::new(theme::body(point.text.clone(), 12.0, p.ink))
-                                .wrap(),
-                        );
-                    });
-                });
-            ui.add_space(4.0);
-        }
-        if let Some(last) = last_move {
-            ui.add_space(6.0);
-            ui.separator();
-            section_head(ui, "Last move", "", p);
-            ui.label(theme::body(last.text, 12.0, p.ink));
-            for alert in last.alerts {
-                ui.label(
-                    RichText::new(format!("! {}", alert))
-                        .font(theme::sans(11.0))
-                        .color(p.amber),
-                );
-            }
-        }
-        ui.add_space(8.0);
-        ui.separator();
-        section_head(ui, "Ask for a hint", "3 levels", p);
-        ui.horizontal(|ui| {
-            let width = (ui.available_width() - 12.0) / 3.0;
-            for (label, level) in [
-                ("Light", HintLevel::Light),
-                ("Medium", HintLevel::Medium),
-                ("Full", HintLevel::Full),
-            ] {
-                let is_full = level == HintLevel::Full;
-                let fill = if hint.as_ref().map(|h| h.level == level).unwrap_or(false) {
-                    p.amber_soft
-                } else if is_full {
-                    p.gold
-                } else {
-                    p.paper2
-                };
-                let fg = if is_full {
-                    Color32::from_rgb(0x1c, 0x24, 0x1f)
-                } else {
-                    p.ink
-                };
-                let response = ui.add_sized(
-                    Vec2::new(width, 30.0),
-                    egui::Button::new(
-                        RichText::new(label)
-                            .font(theme::sans(12.0))
-                            .color(fg)
-                            .strong(),
-                    )
-                    .fill(fill)
-                    .stroke(Stroke::new(1.0_f32, p.line_strong))
-                    .corner_radius(7),
-                );
-                if response.clicked() {
-                    self.ask_hint(level);
-                }
-            }
-        });
-        ui.add_space(5.0);
-        Frame::new()
-            .fill(if hint.is_some() { p.amber_soft } else { p.paper2 })
-            .stroke(Stroke::new(1.0_f32, p.line))
-            .corner_radius(8)
-            .inner_margin(Margin::symmetric(10, 8))
-            .show(ui, |ui| {
-                if let Some(hint) = &hint {
-                    ui.label(
-                        RichText::new(format!("{} · {}", hint.level.label(), hint.hint.text))
-                            .font(theme::sans(11.5))
-                            .color(p.ink),
-                    );
-                } else {
-                    ui.label(theme::body(
-                        "Need a hint? The coach helps without playing for you.",
-                        11.5,
-                        p.muted,
-                    ));
-                }
-            });
-        ui.add_space(6.0);
-        ui.horizontal(|ui| {
-            let color = if check.ok { p.green } else { p.amber };
-            let (dot, _) = ui.allocate_exact_size(Vec2::new(9.0, 9.0), Sense::hover());
-            ui.painter().circle_filled(dot.center(), 4.0, color);
-            ui.label(theme::body(check.text, 11.0, p.muted));
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui
-                    .add(
-                        egui::Button::new(
-                            RichText::new("Check position")
-                                .font(theme::sans(10.5))
-                                .color(p.ink),
-                        )
-                        .fill(p.paper2)
-                        .stroke(Stroke::new(1.0_f32, p.line))
-                        .corner_radius(6),
-                    )
-                    .clicked()
-                {
-                    if let Some(game) = self.game.as_mut().filter(|game| !game.won) {
-                        game.check = CheckState {
-                            text: "Checking…".into(),
-                            ok: false,
-                            busy: true,
-                        };
-                        self.request_solve(SolveWants {
-                            check: true,
-                            ..Default::default()
-                        });
-                    }
-                }
-            });
-        });
-    }
-
-    fn analysis_tab(&mut self, ui: &mut Ui, p: &Palette) {
-        let Some(game) = &self.game else {
-            return;
-        };
-        let analysis = game.analysis.clone();
-        let state = game.state.clone();
-        ui.horizontal(|ui| {
-            ui.label(theme::heading("Reading the position", 15.0, p.ink));
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui
-                    .add(
-                        egui::Button::new(
-                            RichText::new("Copy position")
-                                .font(theme::sans(10.0))
-                                .color(p.ink),
-                        )
-                        .fill(p.paper2)
-                        .stroke(Stroke::new(1.0_f32, p.line))
-                        .corner_radius(5),
-                    )
-                    .clicked()
-                {
-                    ui.ctx().copy_text(state.to_json());
-                    self.toast("Position copied to the clipboard.", ToastKind::Good);
-                }
-            });
-        });
-        ui.add_space(4.0);
-        ui.columns(3, |cols| {
-            mini_stat(&mut cols[0], "EMPTY COLUMNS", &analysis.empty_columns.len().to_string(), p);
-            mini_stat(&mut cols[1], "FACE DOWN", &analysis.total_face_down.to_string(), p);
-            mini_stat(
-                &mut cols[2],
-                "STOCK",
-                &format!("{} / {}", analysis.stock_count, analysis.waste_count),
-                p,
-            );
-        });
-        ui.add_space(8.0);
-        ui.label(theme::small_caps("Low cards in sight", 9.5, p.muted));
-        if analysis.low_cards.is_empty() {
-            if analysis.all_aces_home() && analysis.all_twos_home() {
-                ui.label(theme::body("Every Ace and 2 is already home.", 11.5, p.muted));
-            } else if analysis.total_face_down > 0 {
-                ui.label(theme::body(
-                    format!(
-                        "None yet: {} card{} still face down, and nobody can tell what they hold.",
-                        analysis.total_face_down,
-                        if analysis.total_face_down == 1 { " is" } else { "s are" }
-                    ),
-                    11.5,
-                    p.muted,
-                ));
-            } else {
-                ui.label(theme::body("No Ace or 2 is in sight.", 11.5, p.muted));
-            }
-        } else {
-            for spot in analysis.low_cards.iter().take(8) {
-                ui.horizontal(|ui| {
-                    card_tag(ui, spot.card, p);
-                    let location = spot.where_text();
-                    if spot.ready {
-                        ui.label(theme::body(
-                            format!("{} · ready for the foundation", location),
-                            11.0,
-                            p.green,
-                        ));
-                    } else if spot.depth > 0 {
-                        ui.label(theme::body(
-                            format!("{} · {} above", location, spot.depth),
-                            11.0,
-                            p.ink,
-                        ));
-                    } else if let Some(missing) = spot.missing_card() {
-                        ui.label(theme::body(
-                            format!(
-                                "{} · waits for the {}",
-                                location,
-                                cards::symbol(missing)
-                            ),
-                            11.0,
-                            p.ink,
-                        ));
-                    } else {
-                        ui.label(theme::body(format!("{} · not ready", location), 11.0, p.ink));
-                    }
-                });
-            }
-        }
-        ui.add_space(8.0);
-        ui.label(theme::small_caps("Columns", 9.5, p.muted));
-        for (index, column) in analysis.columns.iter().enumerate() {
-            ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new(format!("{}", index + 1))
-                        .font(theme::sans(10.5))
-                        .color(p.muted),
-                );
-                let bar_w = (ui.available_width() - 108.0).max(40.0);
-                let fraction = column.length as f32 / 12.0;
-                let (rect, _) =
-                    ui.allocate_exact_size(Vec2::new(bar_w, 7.0), Sense::hover());
-                ui.painter().rect_filled(
-                    rect,
-                    CornerRadius::same(3),
-                    p.line,
-                );
-                let hidden = if column.length > 0 {
-                    column.face_down as f32 / column.length as f32
-                } else {
-                    0.0
-                };
-                let hidden_rect = Rect::from_min_size(
-                    rect.min,
-                    Vec2::new(rect.width() * fraction.clamp(0.0, 1.0), rect.height()),
-                );
-                ui.painter().rect_filled(hidden_rect, CornerRadius::same(3), p.line_strong);
-                let visible = Rect::from_min_size(
-                    hidden_rect.min + Vec2::new(hidden_rect.width() * hidden, 0.0),
-                    Vec2::new(hidden_rect.width() * (1.0 - hidden), rect.height()),
-                );
-                ui.painter().rect_filled(visible, CornerRadius::same(3), p.gold);
-                ui.label(theme::body(
-                    format!(
-                        "{} · {} hidden",
-                        column.length, column.face_down
-                    ),
-                    10.0,
-                    p.muted,
-                ));
-            });
-        }
-        ui.add_space(6.0);
-        if !analysis.misplaced_kings.is_empty() {
-            ui.label(theme::small_caps("Covered kings", 9.5, p.muted));
-            for king in analysis.misplaced_kings.iter().take(4) {
-                ui.horizontal(|ui| {
-                    card_tag(ui, king.card, p);
-                    ui.label(theme::body(
-                        format!("column {} · {} above", king.column.unwrap_or(0) + 1, king.depth),
-                        11.0,
-                        p.ink,
-                    ));
-                });
-            }
-        }
-    }
-
-    fn journal_tab(&mut self, ui: &mut Ui, p: &Palette) {
-        let Some(game) = &self.game else {
-            return;
-        };
-        ui.horizontal(|ui| {
-            ui.label(theme::heading("Move journal", 15.0, p.ink));
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.label(theme::body(
-                    format!(
-                        "{} move{}",
-                        game.journal.len(),
-                        if game.journal.len() == 1 { "" } else { "s" }
-                    ),
-                    10.5,
-                    p.muted,
-                ));
-            });
-        });
-        ui.add_space(4.0);
-        if game.journal.is_empty() {
-            ui.label(theme::body("No moves played yet.", 11.5, p.muted));
-            return;
-        }
-        ScrollArea::vertical()
-            .id_salt("journal")
-            .max_height(360.0)
-            .show(ui, |ui| {
-                for (index, entry) in game.journal.iter().enumerate() {
-                    ui.horizontal_top(|ui| {
-                        ui.label(
-                            RichText::new(format!("{}.", index + 1))
-                                .font(theme::sans(10.0))
-                                .color(p.muted),
-                        );
-                        ui.vertical(|ui| {
-                            let mut text = RichText::new(&entry.text)
-                                .font(theme::sans(11.0))
-                                .color(if entry.auto { p.muted } else { p.ink });
-                            if entry.auto {
-                                text = text.italics();
-                            }
-                            ui.label(text);
-                            for alert in &entry.alerts {
-                                ui.label(
-                                    RichText::new(format!("! {}", alert))
-                                        .font(theme::sans(10.0))
-                                        .color(p.amber),
-                                );
-                            }
-                        });
-                    });
-                }
-            });
     }
 
     fn pool_panel(&mut self, ui: &mut Ui, p: &Palette) {
@@ -2806,7 +1740,7 @@ impl KlondikeApp {
         drop(pool);
         paper_frame(p).show(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.label(theme::body("Verified deal pool", 12.0, p.ink).strong());
+                ui.label(theme::body("Solvable deal pool", 12.0, p.ink).strong());
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.label(theme::body(format!("{} deals", total), 10.5, p.muted));
                 });
@@ -2816,7 +1750,8 @@ impl KlondikeApp {
                 ui.horizontal(|ui| {
                     ui.label(theme::body(label, 10.0, p.muted));
                     for (index, count) in counts.iter().enumerate() {
-                        let frac = (*count as f32 / POOL_TARGETS[if label == "Draw 1" { 0 } else { 1 }][index] as f32)
+                        let frac = (*count as f32
+                            / POOL_TARGETS[if label == "Draw 1" { 0 } else { 1 }][index] as f32)
                             .clamp(0.0, 1.0);
                         ui.vertical(|ui| {
                             ui.label(
@@ -2836,7 +1771,7 @@ impl KlondikeApp {
             }
             ui.add_space(2.0);
             ui.label(theme::body(
-                "The verifier fills the pool in the background while you play.",
+                "The solver fills the pool in the background while you play.",
                 10.0,
                 p.muted,
             ));
@@ -2863,38 +1798,6 @@ fn chip(ui: &mut Ui, text: &str, fg: Color32, bg: Color32, line: Color32, _p: &P
 fn meta_cell(ui: &mut Ui, label: &str, value: &str, p: &Palette) {
     ui.label(theme::small_caps(label, 8.5, p.muted));
     ui.label(theme::body(value, 11.0, p.ink).strong());
-}
-
-fn mini_stat(ui: &mut Ui, label: &str, value: &str, p: &Palette) {
-    Frame::new()
-        .fill(p.paper2)
-        .stroke(Stroke::new(1.0_f32, p.line))
-        .corner_radius(8)
-        .inner_margin(Margin::symmetric(8, 6))
-        .show(ui, |ui| {
-            ui.label(theme::small_caps(label, 8.0, p.muted));
-            ui.label(theme::heading(value, 16.0, p.ink));
-        });
-}
-
-fn memo_item(ui: &mut Ui, number: usize, title: &str, text: &str, p: &Palette) {
-    ui.horizontal_top(|ui| {
-        let (badge, _) = ui.allocate_exact_size(Vec2::new(22.0, 22.0), Sense::hover());
-        ui.painter().circle_filled(badge.center(), 10.0, p.amber_soft);
-        ui.painter().text(
-            badge.center(),
-            Align2::CENTER_CENTER,
-            number.to_string(),
-            theme::sans(10.0),
-            p.amber,
-        );
-        ui.vertical(|ui| {
-            ui.label(theme::body(title, 12.0, p.ink).strong());
-            ui.add(
-                egui::Label::new(theme::body(text, 11.0, p.muted)).wrap(),
-            );
-        });
-    });
 }
 
 enum DealRequest {
@@ -2925,7 +1828,7 @@ fn make_item(
     if replay(state, &moves).is_err() {
         return Err(("The solver's solution did not replay correctly.".into(), false));
     }
-    let difficulty = difficulty::score(state, result.expanded, moves.len());
+    let difficulty = solvable_klondike::difficulty::score(state, result.expanded, moves.len());
     Ok(PoolItem {
         number,
         draw: state.draw,
@@ -2933,7 +1836,7 @@ fn make_item(
         score: difficulty.score,
         expanded: result.expanded.min(u32::MAX as usize) as u32,
         solution_length: moves.len() as u32,
-        solution: klondike_coach::moves::encode_solution(&moves),
+        solution: solvable_klondike::moves::encode_solution(&moves),
         source: source.to_string(),
     })
 }
@@ -2958,7 +1861,7 @@ fn create_deal(request: DealRequest) -> Result<DealOutcome, String> {
                 if let Some(moves) = result.solution {
                     if replay(&state, &moves).is_ok() {
                         let difficulty =
-                            difficulty::score(&state, result.expanded, moves.len());
+                            solvable_klondike::difficulty::score(&state, result.expanded, moves.len());
                         if difficulty.level == level {
                             return Ok(DealOutcome {
                                 item: PoolItem {
@@ -2968,7 +1871,7 @@ fn create_deal(request: DealRequest) -> Result<DealOutcome, String> {
                                     score: difficulty.score,
                                     expanded: result.expanded.min(u32::MAX as usize) as u32,
                                     solution_length: moves.len() as u32,
-                                    solution: klondike_coach::moves::encode_solution(&moves),
+                                    solution: solvable_klondike::moves::encode_solution(&moves),
                                     source: "level".into(),
                                 },
                                 state,
@@ -2981,7 +1884,7 @@ fn create_deal(request: DealRequest) -> Result<DealOutcome, String> {
                 }
             }
             Err(format!(
-                "No verified Level {} deal was ready yet. The pool is still filling; try again in a moment.",
+                "No solvable Level {} deal was ready yet. The pool is still filling; try again in a moment.",
                 level
             ))
         }
@@ -3002,7 +1905,7 @@ fn create_deal(request: DealRequest) -> Result<DealOutcome, String> {
                 }
             }
             Err(if last_error.is_empty() {
-                "No verifiable random deal was found. Please try again.".into()
+                "No solvable random deal was found. Please try again.".into()
             } else {
                 last_error
             })
@@ -3143,9 +2046,7 @@ impl KlondikeApp {
             Modal::None => {}
             Modal::NewDeal => self.modal_new_deal(ctx, p),
             Modal::Stats => self.modal_stats(ctx, p),
-            Modal::Lessons => self.modal_lessons(ctx, p),
             Modal::Settings => self.modal_settings(ctx, p),
-            Modal::Abandon => self.modal_abandon(ctx, p),
             Modal::Win => self.modal_win(ctx, p),
         }
     }
@@ -3204,7 +2105,7 @@ impl KlondikeApp {
                 match self.new_deal_tab {
                     NewDealTab::ByLevel => {
                         ui.label(theme::body(
-                            "Every deal is verified by the solver before it is offered. The pool fills in the background.",
+                            "Every deal is solved and replayed before it is offered. The pool fills in the background.",
                             12.0,
                             p.muted,
                         ));
@@ -3267,14 +2168,6 @@ impl KlondikeApp {
                                 p.ink,
                             ),
                         );
-                        ui.checkbox(
-                            &mut self.profile.settings.no_net,
-                            theme::body(
-                                "No-net mode (no move alerts during the game)",
-                                12.0,
-                                p.ink,
-                            ),
-                        );
                     }
                     NewDealTab::Numbered => {
                         ui.label(theme::body(
@@ -3319,7 +2212,7 @@ impl KlondikeApp {
                     }
                     NewDealTab::Random => {
                         ui.label(theme::body(
-                            "A fresh deal is generated, solved and replayed before it is dealt. Unverifiable deals are discarded and another is tried.",
+                            "A fresh deal is generated, solved and replayed before it is dealt. Unsolvable deals are discarded and another is tried.",
                             12.0,
                             p.muted,
                         ));
@@ -3350,7 +2243,7 @@ impl KlondikeApp {
                     }
                     NewDealTab::Import => {
                         ui.label(theme::body(
-                            "Paste a position copied with the Analysis tab's \"Copy position\" button. It must contain all 52 cards. The solver checks it before the game starts.",
+                            "Paste a position copied with the \"Copy position\" button. It must contain all 52 cards. The solver checks it before the game starts.",
                             12.0,
                             p.muted,
                         ));
@@ -3377,7 +2270,7 @@ impl KlondikeApp {
                         ui.spinner();
                         let _ = pending;
                         ui.label(theme::body(
-                            "Verifying the deal before dealing it…",
+                            "Checking the deal before dealing it…",
                             11.5,
                             p.amber,
                         ));
@@ -3411,15 +2304,10 @@ impl KlondikeApp {
         let games = profile.games;
         let wins = profile.wins;
         let win_rate = (profile.win_rate() * 100.0).round() as u32;
-        let average = coach::format_time(profile.average_time());
-        let suggested = profile.suggested_level();
+        let average = format_time(profile.average_time());
         let games_by_level = profile.games_by_level;
         let wins_by_level = profile.wins_by_level;
-        let common = profile
-            .most_common_error()
-            .map(|(text, count)| (text.clone(), count));
         let recent = profile.recent.clone();
-        let lessons_done = profile.lessons_done.len();
         let response = egui::Modal::new(Id::new("modal_stats"))
             .backdrop_color(p.overlay)
             .frame(Self::modal_frame(p))
@@ -3427,14 +2315,14 @@ impl KlondikeApp {
                 ui.set_width(720.0);
                 if Self::modal_header(
                     ui,
-                    "Dashboard",
-                    "Your games, your progress, the habits to work on.",
+                    "Statistics",
+                    "Your games and your progress.",
                     p,
                 ) {
                     close = true;
                 }
                 ui.add_space(8.0);
-                ui.columns(4, |cols| {
+                ui.columns(3, |cols| {
                     stat_card(&mut cols[0], "GAMES", &games.to_string(), &format!("{} won", wins), p);
                     stat_card(
                         &mut cols[1],
@@ -3444,13 +2332,6 @@ impl KlondikeApp {
                         p,
                     );
                     stat_card(&mut cols[2], "AVERAGE TIME", &average, "won games", p);
-                    stat_card(
-                        &mut cols[3],
-                        "SUGGESTED LEVEL",
-                        &suggested.to_string(),
-                        level_name(suggested),
-                        p,
-                    );
                 });
                 ui.add_space(12.0);
                 ui.label(theme::small_caps("By level", 9.5, p.muted));
@@ -3479,22 +2360,6 @@ impl KlondikeApp {
                     });
                 }
                 ui.add_space(10.0);
-                ui.label(theme::small_caps("Most common slips", 9.5, p.muted));
-                if let Some((text, count)) = common {
-                    Frame::new()
-                        .fill(p.amber_soft)
-                        .stroke(Stroke::new(1.0_f32, p.line))
-                        .corner_radius(8)
-                        .inner_margin(Margin::symmetric(10, 7))
-                        .show(ui, |ui| {
-                            ui.label(theme::body(format!("{} · {} time(s)", text, count), 11.5, p.ink));
-                        });
-                } else if games == 0 {
-                    ui.label(theme::body("No games recorded yet.", 11.5, p.muted));
-                } else {
-                    ui.label(theme::body("No slips recorded. Clean play.", 11.5, p.muted));
-                }
-                ui.add_space(10.0);
                 ui.label(theme::small_caps("Recent games", 9.5, p.muted));
                 if recent.is_empty() {
                     ui.label(theme::body("Your first game will appear here.", 11.5, p.muted));
@@ -3516,12 +2381,7 @@ impl KlondikeApp {
                                                 .strong(),
                                         );
                                         ui.label(theme::body(
-                                            format!(
-                                                "Lv. {} · {} · {} hints",
-                                                record.level,
-                                                coach::format_time(record.seconds),
-                                                record.hints
-                                            ),
+                                            format!("Lv. {} · {}", record.level, format_time(record.seconds)),
                                             10.5,
                                             p.ink,
                                         ));
@@ -3538,12 +2398,6 @@ impl KlondikeApp {
                     });
                 }
                 ui.add_space(6.0);
-                ui.label(theme::body(
-                    format!("Learning path: {}/9 lessons complete.", lessons_done),
-                    10.5,
-                    p.muted,
-                ));
-                ui.add_space(6.0);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if button(ui, "Close", false, p, 32.0).clicked() {
                         close = true;
@@ -3552,255 +2406,6 @@ impl KlondikeApp {
             });
         if close || response.backdrop_response.clicked() {
             self.modal = Modal::None;
-        }
-    }
-
-    fn modal_lessons(&mut self, ctx: &egui::Context, p: &Palette) {
-        let mut close = false;
-        let mut next_lesson: Option<u8> = None;
-        let completed = self.profile.lessons_done.clone();
-        if self.lesson_open.is_none() {
-            self.lesson_open = Some(1);
-            self.lesson_answers =
-                vec![None; lessons::lesson(1).map(|l| l.questions.len()).unwrap_or(0)];
-            self.lesson_result = None;
-        }
-        let response = egui::Modal::new(Id::new("modal_lessons"))
-            .backdrop_color(p.overlay)
-            .frame(Self::modal_frame(p))
-            .show(ctx, |ui| {
-                ui.set_width(840.0);
-                if Self::modal_header(
-                    ui,
-                    "Lessons",
-                    "Nine short lessons, each with a quick quiz. Finish one to unlock the next.",
-                    p,
-                ) {
-                    close = true;
-                }
-                ui.add_space(6.0);
-                let body_h = (ctx.screen_rect().height() - 270.0).clamp(300.0, 560.0);
-                let shorts = [
-                    "Rules", "Foundations", "Stock", "Tableau", "Low cards", "Planning",
-                    "Kings", "Ahead", "Variants",
-                ];
-                ScrollArea::vertical()
-                    .id_salt("lesson_body")
-                    .max_height(body_h)
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        ui.horizontal_wrapped(|ui| {
-                            for lesson in LESSONS {
-                                let unlocked = lessons::unlocked(lesson.id, &completed);
-                                let done = completed.contains(&lesson.id);
-                                let active = self.lesson_open == Some(lesson.id);
-                                let label = format!(
-                                    "{} {}{}",
-                                    lesson.id,
-                                    shorts[(lesson.id - 1) as usize],
-                                    if done { " ✓" } else { "" }
-                                );
-                                let fill = if active { p.amber_soft } else { p.paper2 };
-                                let fg = if unlocked { p.ink } else { p.muted };
-                                let button = egui::Button::new(
-                                    RichText::new(label)
-                                        .font(theme::sans(11.0))
-                                        .color(fg),
-                                )
-                                .fill(fill)
-                                .stroke(Stroke::new(
-                                    1.0_f32,
-                                    if active { p.gold } else { p.line },
-                                ))
-                                .corner_radius(7)
-                                .min_size(Vec2::new(104.0, 30.0));
-                                let response = ui.add_enabled(unlocked, button);
-                                if response.clicked() {
-                                    self.lesson_open = Some(lesson.id);
-                                    self.lesson_answers =
-                                        vec![None; lesson.questions.len()];
-                                    self.lesson_result = None;
-                                }
-                            }
-                        });
-                        ui.add_space(6.0);
-                        ui.separator();
-                        ui.add_space(4.0);
-                        let Some(id) = self.lesson_open else {
-                            return;
-                        };
-                        let Some(lesson) = lessons::lesson(id) else {
-                            return;
-                        };
-                        self.lesson_detail(ui, lesson, p, &mut next_lesson);
-                    });
-                ui.add_space(4.0);
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if button(ui, "Close", false, p, 32.0).clicked() {
-                        close = true;
-                    }
-                });
-            });
-        if let Some(id) = next_lesson {
-            self.lesson_open = Some(id);
-            self.lesson_answers =
-                vec![None; lessons::lesson(id).map(|l| l.questions.len()).unwrap_or(0)];
-            self.lesson_result = None;
-        }
-        if close || response.backdrop_response.clicked() {
-            self.modal = Modal::None;
-        }
-    }
-
-    fn lesson_detail(
-        &mut self,
-        ui: &mut Ui,
-        lesson: &'static Lesson,
-        p: &Palette,
-        next_lesson: &mut Option<u8>,
-    ) {
-        ui.label(theme::heading(lesson.title, 21.0, p.ink));
-        ui.label(theme::body(lesson.subtitle, 12.0, p.muted));
-        ui.add_space(8.0);
-        for paragraph in lesson.paragraphs {
-            ui.add(
-                egui::Label::new(theme::body(*paragraph, 12.5, p.ink)).wrap(),
-            );
-            ui.add_space(5.0);
-        }
-        ui.add_space(4.0);
-        Frame::new()
-            .fill(p.amber_soft)
-            .stroke(Stroke::new(1.0_f32, p.line))
-            .corner_radius(8)
-            .inner_margin(Margin::symmetric(10, 8))
-            .show(ui, |ui| {
-                ui.label(
-                    RichText::new(format!("Tip · {}", lesson.tip))
-                        .font(theme::sans(11.5))
-                        .color(p.ink),
-                );
-            });
-        ui.add_space(10.0);
-        ui.label(theme::heading("Check your understanding", 16.0, p.ink));
-        ui.add_space(4.0);
-        for (q_index, question) in lesson.questions.iter().enumerate() {
-            Frame::new()
-                .fill(p.paper2)
-                .stroke(Stroke::new(1.0_f32, p.line))
-                .corner_radius(8)
-                .inner_margin(Margin::symmetric(10, 8))
-                .show(ui, |ui| {
-                    ui.label(theme::body(
-                        format!("{}. {}", q_index + 1, question.prompt),
-                        12.0,
-                        p.ink,
-                    ).strong());
-                    ui.add_space(4.0);
-                    for (option_index, option) in question.options.iter().enumerate() {
-                        let selected = self
-                            .lesson_answers
-                            .get(q_index)
-                            .and_then(|answer| *answer)
-                            == Some(option_index);
-                        if ui
-                            .selectable_label(
-                                selected,
-                                RichText::new(*option)
-                                    .font(theme::sans(11.5))
-                                    .color(if selected { p.ink } else { p.muted }),
-                            )
-                            .clicked()
-                        {
-                            if let Some(slot) = self.lesson_answers.get_mut(q_index) {
-                                *slot = Some(option_index);
-                            }
-                            self.lesson_result = None;
-                        }
-                    }
-                    if let Some((correct, total)) = self.lesson_result {
-                        let is_correct = self
-                            .lesson_answers
-                            .get(q_index)
-                            .and_then(|answer| *answer)
-                            == Some(question.correct);
-                        if is_correct {
-                            ui.label(
-                                RichText::new("Correct.")
-                                    .font(theme::sans(10.5))
-                                    .color(p.green)
-                                    .strong(),
-                            );
-                        } else {
-                            ui.label(
-                                RichText::new(format!(
-                                    "Not quite — the answer is \"{}\". {}",
-                                    question.options[question.correct], question.explanation
-                                ))
-                                .font(theme::sans(10.5))
-                                .color(p.red),
-                            );
-                        }
-                        let _ = (correct, total);
-                    }
-                });
-            ui.add_space(4.0);
-        }
-        ui.add_space(4.0);
-        let mut submitted_now = false;
-        ui.horizontal(|ui| {
-            let answered = self
-                .lesson_answers
-                .iter()
-                .all(|answer| answer.is_some());
-            let submit = ui.add_enabled(
-                answered,
-                egui::Button::new(
-                    RichText::new(if self.lesson_result.is_some() {
-                        "Check again"
-                    } else {
-                        "Submit my answers"
-                    })
-                    .font(theme::sans(12.0))
-                    .color(Color32::from_rgb(0x1c, 0x24, 0x1f))
-                    .strong(),
-                )
-                .fill(p.gold)
-                .stroke(Stroke::new(1.0_f32, p.gold))
-                .corner_radius(8)
-                .min_size(Vec2::new(0.0, 30.0)),
-            );
-            if submit.clicked() {
-                submitted_now = true;
-                let answers: Vec<usize> = self
-                    .lesson_answers
-                    .iter()
-                    .map(|answer| answer.unwrap_or(usize::MAX))
-                    .collect();
-                let (correct, total) = lessons::grade(lesson, &answers);
-                self.lesson_result = Some((correct, total));
-                if correct == total {
-                    self.profile.complete_lesson(lesson.id);
-                }
-            }
-            if let Some((correct, total)) = self.lesson_result {
-                ui.label(theme::body(
-                    format!("{}/{} correct", correct, total),
-                    12.0,
-                    if correct == total { p.green } else { p.amber },
-                ).strong());
-                if correct == total {
-                    ui.label(theme::body("Lesson complete.", 11.5, p.green));
-                    if lesson.id < 9 {
-                        if button(ui, "Next lesson →", false, p, 30.0).clicked() {
-                            *next_lesson = Some(lesson.id + 1);
-                        }
-                    }
-                }
-            }
-        });
-        if submitted_now {
-            ui.scroll_to_cursor(Some(Align::BOTTOM));
         }
     }
 
@@ -3859,20 +2464,6 @@ impl KlondikeApp {
                 }
                 ui.label(theme::body(
                     "Aces, 2s and cards that cannot block a tableau run go up automatically.",
-                    10.5,
-                    p.muted,
-                ));
-                if ui
-                    .checkbox(
-                        &mut self.profile.settings.no_net,
-                        theme::body("No-net mode", 12.0, p.ink),
-                    )
-                    .changed()
-                {
-                    self.profile.save();
-                }
-                ui.label(theme::body(
-                    "No move alerts while you play. The deal is still verified.",
                     10.5,
                     p.muted,
                 ));
@@ -3939,7 +2530,7 @@ impl KlondikeApp {
                 ui.add_space(10.0);
                 ui.separator();
                 ui.label(theme::body(
-                    "Saved games, statistics and the verified pool live in your user data folder. Nothing is sent over the network.",
+                    "Statistics and the solvable deal pool live in your user data folder. Nothing is sent over the network.",
                     10.5,
                     p.muted,
                 ));
@@ -3955,50 +2546,6 @@ impl KlondikeApp {
         }
     }
 
-    fn modal_abandon(&mut self, ctx: &egui::Context, p: &Palette) {
-        let mut close = false;
-        let mut do_abandon = false;
-        let response = egui::Modal::new(Id::new("modal_abandon"))
-            .backdrop_color(p.overlay)
-            .frame(Self::modal_frame(p))
-            .show(ctx, |ui| {
-                ui.set_width(420.0);
-                ui.label(theme::heading("Abandon this game?", 21.0, p.ink));
-                ui.add_space(6.0);
-                ui.label(theme::body(
-                    "The game is recorded as a loss. You can start a new verified deal right away.",
-                    12.0,
-                    p.muted,
-                ));
-                ui.add_space(12.0);
-                ui.horizontal(|ui| {
-                    let abandon = ui.add(
-                        egui::Button::new(
-                            RichText::new("Abandon")
-                                .font(theme::sans(12.0))
-                                .color(p.danger)
-                                .strong(),
-                        )
-                        .fill(p.danger_soft)
-                        .stroke(Stroke::new(1.0_f32, p.danger))
-                        .corner_radius(8)
-                        .min_size(Vec2::new(0.0, 32.0)),
-                    );
-                    if abandon.clicked() {
-                        do_abandon = true;
-                    }
-                    if button(ui, "Keep playing", true, p, 32.0).clicked() {
-                        close = true;
-                    }
-                });
-            });
-        if do_abandon {
-            self.abandon();
-        } else if close || response.backdrop_response.clicked() {
-            self.modal = Modal::None;
-        }
-    }
-
     fn modal_win(&mut self, ctx: &egui::Context, p: &Palette) {
         let mut close = false;
         let mut new_deal = false;
@@ -4006,19 +2553,9 @@ impl KlondikeApp {
             self.modal = Modal::None;
             return;
         };
-        let walkthrough = game.walkthrough_used;
-        let lines = coach::win_summary(
-            game.history.len(),
-            game.elapsed(),
-            game.hints,
-            game.errors,
-            Some(game.level),
-        );
-        let title = if walkthrough {
-            "Solution complete"
-        } else {
-            "Deal won!"
-        };
+        let moves = game.history.len();
+        let seconds = game.elapsed();
+        let moves_line = format!("{} moves · {} · {}", moves, format_time(seconds), "won");
         let response = egui::Modal::new(Id::new("modal_win"))
             .backdrop_color(p.overlay)
             .frame(Self::modal_frame(p))
@@ -4035,26 +2572,17 @@ impl KlondikeApp {
                     ui.painter().text(
                         circle.center(),
                         Align2::CENTER_CENTER,
-                        if walkthrough { "★" } else { "♛" },
+                        "♛",
                         FontId::new(36.0, egui::FontFamily::Proportional),
                         p.gold,
                     );
                     ui.add_space(6.0);
-                    ui.label(theme::heading(title, 25.0, p.ink));
-                    if walkthrough {
-                        ui.label(theme::body(
-                            "This was a walkthrough; it does not count as a win in your statistics.",
-                            11.0,
-                            p.muted,
-                        ));
-                    }
+                    ui.label(theme::heading("Deal won!", 25.0, p.ink));
                     ui.add_space(8.0);
-                    for line in &lines {
-                        ui.label(theme::body(line.clone(), 12.0, p.ink));
-                    }
+                    ui.label(theme::body(moves_line.clone(), 12.0, p.ink));
                     ui.add_space(12.0);
                     ui.horizontal(|ui| {
-                        if button(ui, "New verified deal", true, p, 34.0).clicked() {
+                        if button(ui, "New deal", true, p, 34.0).clicked() {
                             new_deal = true;
                         }
                         if button(ui, "Look at the board", false, p, 34.0).clicked() {
@@ -4066,106 +2594,18 @@ impl KlondikeApp {
         if new_deal {
             self.modal = Modal::NewDeal;
             self.new_deal_tab = NewDealTab::ByLevel;
-            self.new_level = self.profile.suggested_level();
+            self.new_level = self.profile.settings.level.clamp(1, 5);
             self.new_draw = self.profile.settings.draw;
         } else if close || response.backdrop_response.clicked() {
             self.modal = Modal::None;
         }
     }
 
-    fn walkthrough_bar(&mut self, ui: &mut Ui, p: &Palette) {
-        let Some(game) = &self.game else {
-            return;
-        };
-        let Some(walk) = &game.walkthrough else {
-            return;
-        };
-        let index = walk.index;
-        let total = walk.moves.len();
-        Frame::new()
-            .fill(p.paper2)
-            .stroke(Stroke::new(1.0_f32, p.line))
-            .corner_radius(10)
-            .inner_margin(Margin::symmetric(12, 7))
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(theme::small_caps("Walkthrough", 9.0, p.amber));
-                    ui.label(theme::body(
-                        format!("Move {} / {}", index.min(total), total),
-                        11.5,
-                        p.ink,
-                    ).strong());
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui
-                            .add(
-                                egui::Button::new(
-                                    RichText::new("✕").font(theme::sans(13.0)).color(p.muted),
-                                )
-                                .fill(p.paper)
-                                .stroke(Stroke::new(1.0_f32, p.line))
-                                .corner_radius(6),
-                            )
-                            .clicked()
-                        {
-                            if let Some(game) = &mut self.game {
-                                game.walkthrough = None;
-                            }
-                            self.walk_playing = false;
-                        }
-                        let next = ui
-                            .add(
-                                egui::Button::new(
-                                    RichText::new("→").font(theme::sans(15.0)).color(p.ink),
-                                )
-                                .fill(p.paper)
-                                .stroke(Stroke::new(1.0_f32, p.line))
-                                .corner_radius(6),
-                            );
-                        if next.clicked() {
-                            self.complete_walkthrough_move();
-                        }
-                        let play_label = if self.walk_playing { "❚❚" } else { "▶" };
-                        if ui
-                            .add(
-                                egui::Button::new(
-                                    RichText::new(play_label)
-                                        .font(theme::sans(13.0))
-                                        .color(Color32::from_rgb(0x1c, 0x24, 0x1f)),
-                                )
-                                .fill(p.gold)
-                                .stroke(Stroke::new(1.0_f32, p.gold))
-                                .corner_radius(6),
-                            )
-                            .clicked()
-                        {
-                            self.walk_playing = !self.walk_playing;
-                            self.walk_last_step = Instant::now();
-                        }
-                        if ui
-                            .add(
-                                egui::Button::new(
-                                    RichText::new("←").font(theme::sans(15.0)).color(p.ink),
-                                )
-                                .fill(p.paper)
-                                .stroke(Stroke::new(1.0_f32, p.line))
-                                .corner_radius(6),
-                            )
-                            .clicked()
-                        {
-                            if let Some(game) = &mut self.game {
-                                game.walk_prev();
-                            }
-                        }
-                    });
-                });
-            });
-    }
-
     fn keyboard(&mut self, ctx: &egui::Context) {
         if ctx.wants_keyboard_input() {
             return;
         }
-        let (undo, redo, hint, new_deal, escape) = ctx.input_mut(|input| {
+        let (undo, redo, new_deal, escape) = ctx.input_mut(|input| {
             // egui ignores an extra Shift when matching, so Ctrl+Shift+Z has to
             // be consumed before Ctrl+Z.
             let redo_shift = input.consume_key(
@@ -4175,7 +2615,6 @@ impl KlondikeApp {
             (
                 input.consume_key(egui::Modifiers::CTRL, egui::Key::Z),
                 input.consume_key(egui::Modifiers::CTRL, egui::Key::Y) || redo_shift,
-                input.key_pressed(egui::Key::H),
                 input.key_pressed(egui::Key::N),
                 input.key_pressed(egui::Key::Escape),
             )
@@ -4188,12 +2627,7 @@ impl KlondikeApp {
                 }
                 self.modal = Modal::None;
             } else if let Some(game) = &mut self.game {
-                if game.walkthrough.is_some() {
-                    game.walkthrough = None;
-                    self.walk_playing = false;
-                } else {
-                    game.selected = None;
-                }
+                game.selected = None;
             }
             return;
         }
@@ -4210,21 +2644,6 @@ impl KlondikeApp {
         }
         if redo {
             self.redo_move();
-        }
-        if hint {
-            self.ask_hint(HintLevel::Medium);
-        }
-        if let Some(game) = &self.game {
-            if game.walkthrough.is_some() {
-                if ctx.input(|i| i.key_pressed(egui::Key::ArrowRight)) {
-                    self.complete_walkthrough_move();
-                }
-                if ctx.input(|i| i.key_pressed(egui::Key::ArrowLeft)) {
-                    if let Some(game) = &mut self.game {
-                        game.walk_prev();
-                    }
-                }
-            }
         }
     }
 
@@ -4380,28 +2799,10 @@ impl eframe::App for KlondikeApp {
             });
 
         self.keyboard(ctx);
-
-        if self.walk_playing {
-            if self.walk_last_step.elapsed() > Duration::from_millis(650) {
-                self.walk_last_step = Instant::now();
-                if self.modal == Modal::None {
-                    self.complete_walkthrough_move();
-                }
-            }
-        }
-
         self.show_modals(ctx, &p);
         self.show_toasts(ctx, &p);
 
-        if self.pending_deal.is_some()
-            || self.solve_job.is_some()
-            || !self.toasts.is_empty()
-            || self
-                .game
-                .as_ref()
-                .map(|game| game.ended.is_none())
-                .unwrap_or(false)
-        {
+        if self.pending_deal.is_some() || !self.toasts.is_empty() {
             ctx.request_repaint_after(Duration::from_millis(250));
         }
     }
@@ -4422,7 +2823,7 @@ impl Drop for KlondikeApp {
 #[cfg(test)]
 mod board_tests {
     use super::*;
-    use klondike_coach::cards::{card, Card, CLUBS, DIAMONDS, HEARTS};
+    use solvable_klondike::cards::{card, Card, CLUBS, DIAMONDS, HEARTS};
 
     fn state_with(columns: &[&[Card]]) -> State {
         let mut state = State::new_empty(DRAW_ONE);
@@ -4437,7 +2838,7 @@ mod board_tests {
         Rect::from_min_size(Pos2::ZERO, Vec2::new(900.0, 700.0))
     }
 
-    fn game(state: State, solution: Vec<Move>) -> Game {
+    fn game(state: State) -> Game {
         let deal = Deal::numbered(1, DRAW_ONE).unwrap().initial_state().unwrap();
         let moves = solve(&deal, SolveConfig::default())
             .solution
@@ -4449,14 +2850,13 @@ mod board_tests {
             score: 1,
             expanded: 1,
             solution_length: moves.len() as u32,
-            solution: klondike_coach::moves::encode_solution(&moves),
+            solution: solvable_klondike::moves::encode_solution(&moves),
             source: String::new(),
         };
         // Start from a real deal, then swap in the position under test.
         let mut game = Game::new(&item, deal).expect("the solution replays");
         game.initial = state.clone();
         game.state = state;
-        game.solution = Some(solution);
         game
     }
 
@@ -4471,44 +2871,15 @@ mod board_tests {
     #[test]
     fn redoing_the_winning_move_wins_again() {
         let (state, moves) = two_moves_from_winning();
-        let mut game = game(state, moves.clone());
+        let mut game = game(state);
         for mv in moves {
-            game.play(mv, false, false).expect("legal");
+            game.play(mv, false);
         }
         assert!(game.won);
         assert!(game.undo());
         assert!(!game.won);
         assert!(game.redo());
         assert!(game.won && game.ended.is_some());
-    }
-
-    #[test]
-    fn following_the_solution_keeps_the_position_winnable() {
-        let (state, moves) = two_moves_from_winning();
-        let mut game = game(state, moves.clone());
-        game.play(moves[0], false, false).expect("legal");
-        assert_eq!(game.solution.as_deref(), Some(&moves[1..]));
-        assert!(game.check.ok);
-    }
-
-    #[test]
-    fn a_walkthrough_cannot_step_back_past_its_start() {
-        let (state, moves) = two_moves_from_winning();
-        let mut game = game(state, moves.clone());
-        game.play(moves[0], false, false).expect("legal");
-        game.start_walkthrough(moves[1..].to_vec());
-        let start = game.state.clone();
-        assert!(!game.walk_prev());
-        assert_eq!(game.state, start);
-    }
-
-    #[test]
-    fn an_abandoned_game_cannot_be_resumed() {
-        let (state, moves) = two_moves_from_winning();
-        let mut game = game(state, moves.clone());
-        game.play(moves[0], false, false).expect("legal");
-        game.abandoned = true;
-        assert!(!game.undo());
     }
 
     #[test]
@@ -4623,5 +2994,3 @@ mod board_tests {
         });
     }
 }
-
-

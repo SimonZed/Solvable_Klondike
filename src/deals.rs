@@ -23,7 +23,7 @@ pub enum DealSource {
 impl DealSource {
     pub fn label(&self) -> &'static str {
         match self {
-            DealSource::Pool => "Verified",
+            DealSource::Pool => "Solvable",
             DealSource::Number => "Numbered",
             DealSource::Random => "Random",
             DealSource::Import => "Imported",
@@ -82,8 +82,8 @@ impl Deal {
         match self.source {
             DealSource::Number => format!("Deal #{}", self.number.unwrap_or(self.seed)),
             DealSource::Pool => match pool_id {
-                Some(id) => format!("Verified deal #{}", id),
-                None => format!("Verified deal (seed {})", self.seed),
+                Some(id) => format!("Solvable deal #{}", id),
+                None => format!("Solvable deal (seed {})", self.seed),
             },
             DealSource::Random => format!("Random deal (seed {})", self.seed),
             DealSource::Import => "Imported position".to_string(),

@@ -2,11 +2,11 @@
 //!
 //! Run with: cargo run --release --example gen_starter
 
-use klondike_coach::deals::Deal;
-use klondike_coach::difficulty;
-use klondike_coach::moves::{encode_solution, replay};
-use klondike_coach::pool::PoolItem;
-use klondike_coach::solver::{solve, SolveConfig};
+use solvable_klondike::deals::Deal;
+use solvable_klondike::difficulty;
+use solvable_klondike::moves::{encode_solution, replay};
+use solvable_klondike::pool::PoolItem;
+use solvable_klondike::solver::{solve, SolveConfig};
 use std::collections::VecDeque;
 
 fn main() {

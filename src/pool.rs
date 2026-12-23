@@ -66,7 +66,7 @@ impl PoolItem {
     }
 
     pub fn label(&self) -> String {
-        format!("Verified deal #{}", self.number)
+        format!("Solvable deal #{}", self.number)
     }
 }
 
@@ -228,13 +228,13 @@ impl Pool {
 
 pub fn data_dir() -> PathBuf {
     if let Ok(appdata) = std::env::var("APPDATA") {
-        return PathBuf::from(appdata).join("KlondikeCoach");
+        return PathBuf::from(appdata).join("SolvableKlondike");
     }
     if let Ok(home) = std::env::var("HOME") {
         return PathBuf::from(home)
             .join(".local")
             .join("share")
-            .join("klondike-coach");
+            .join("solvable-klondike");
     }
     PathBuf::from("data")
 }
@@ -381,7 +381,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn starter_deals_are_verified() {
+    fn starter_deals_are_solvable() {
         let items: Vec<PoolItem> = serde_json::from_str(STARTER_JSON).unwrap();
         assert!(!items.is_empty(), "starter deals must be present");
         for item in items.iter().take(8) {

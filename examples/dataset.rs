@@ -1,7 +1,7 @@
 //! Developer tool: collect solver features for difficulty calibration.
 
-use klondike_coach::deals::Deal;
-use klondike_coach::solver::{buried_low_cards, solve, SolveConfig};
+use solvable_klondike::deals::Deal;
+use solvable_klondike::solver::{buried_low_cards, solve, SolveConfig};
 use std::io::Write;
 
 fn main() {
@@ -34,7 +34,7 @@ fn main() {
                 result.elapsed_ms,
                 moves.len(),
                 buried_low_cards(&state),
-                state.stock.iter().filter(|&&c| klondike_coach::cards::rank(c) <= 2).count(),
+                state.stock.iter().filter(|&&c| solvable_klondike::cards::rank(c) <= 2).count(),
             );
             file.write_all(line.as_bytes()).unwrap();
         }

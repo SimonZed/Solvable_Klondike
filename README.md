@@ -1,10 +1,10 @@
-# Klondike Coach
+# Solvable Klondike
 
-A local Klondike solitaire training program, rebuilt from the FreeCell Coach
-idea for the seven-column game. It is a native desktop application written in
-Rust with egui: there is no server, no account and no network call.
+A local Klondike solitaire game where every deal is solvable. It is a native
+desktop application written in Rust with egui: there is no server, no account
+and no network call.
 
-## The promise: only verified deals
+## The promise: only solvable deals
 
 Every deal is solved by the built-in Klondike solver before it is offered.
 The solver returns a complete list of moves, and that list is replayed from the
@@ -28,20 +28,12 @@ presented as playable.
 - Klondike draw-one and draw-three, unlimited passes through the stock.
 - Click-click and drag-and-drop play, double-click to send a card to its
   foundation, safe auto-play for Aces, 2s and cards that cannot block a run.
-- Verified pool with five difficulty levels, filled by a background worker.
-- Coach panel: a short game plan, position reading, move journal and three
-  hint levels (light, medium, full).
-- The coach reads the board the way the player does: face-down cards are
-  counted but never named, only the top of the waste is read, and the plan
-  recommends only moves the rules allow (a 2 waits until its Ace is home).
-- Solution walkthrough with previous / next / play controls.
-- Unlimited undo and redo, restart and abandon, with a position check that
-  reports a winnable position or an uncertain one from the current search
-  budget.
-- Nine progressive lessons with quizzes, unlocked one at a time.
-- Dashboard: games, win rate, average time, per-level record, common slips,
-  suggested level and recent games.
-- Light felt and dark felt themes, adjustable auto-play and no-net mode.
+- Solvable pool with five difficulty levels, filled by a background worker.
+- Unlimited undo and redo, restart, with a status line that reports whether the
+  position is winnable or has been won.
+- Statistics dashboard: games, win rate, average time, per-level record and
+  recent games.
+- Light felt and dark felt themes, adjustable auto-play.
 - Position export/import through the clipboard, using this application's own
   position format. Numbered deals are reproducible with this application's
   generator (they are not Microsoft Klondike deal numbers).
@@ -58,23 +50,22 @@ Or build the executable:
 
 ```powershell
 cargo build --release
-.\target\release\klondike-coach.exe
+.\target\release\solvable-klondike.exe
 ```
 
-The first launch already contains a small starter pack of verified deals, so
-you can play immediately. The background verifier then extends the pool.
+The first launch already contains a small starter pack of solvable deals, so
+you can play immediately. The background solver then extends the pool.
 
 ## Data
 
 Everything stays on this computer:
 
-- `%APPDATA%\KlondikeCoach\pool.json` — the verified deal pool and its
+- `%APPDATA%\SolvableKlondike\pool.json` — the solvable deal pool and its
   solutions;
-- `%APPDATA%\KlondikeCoach\profile.json` — settings, statistics and lesson
-  progress.
+- `%APPDATA%\SolvableKlondike\profile.json` — settings and statistics.
 
 On Linux or macOS the same files live under
-`~/.local/share/klondike-coach/`.
+`~/.local/share/solvable-klondike/`.
 
 ## Controls
 
@@ -87,10 +78,8 @@ On Linux or macOS the same files live under
 | Click the stock | Draw, or turn the waste back over when the stock is empty |
 | `Ctrl+Z` | Undo |
 | `Ctrl+Y` / `Ctrl+Shift+Z` | Redo |
-| `H` | Medium hint |
 | `N` | New deal |
-| `Esc` | Close a dialog, stop the walkthrough or deselect |
-| `←` / `→` | Previous / next walkthrough move |
+| `Esc` | Close a dialog or deselect |
 
 ## Development
 
@@ -112,7 +101,5 @@ length, with thresholds calibrated separately for draw-one and draw-three.
 
 ## Credits and scope
 
-The program is an independent Klondike implementation inspired by the
-FreeCell Coach training concept. It does not include the original FreeCell
-Coach code, artwork, card files or branding. Cards are drawn by the application
-itself, and the interface uses system fonts when available.
+The program is an independent Klondike implementation. Cards are drawn by the
+application itself, and the interface uses system fonts when available.

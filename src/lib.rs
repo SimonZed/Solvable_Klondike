@@ -1,10 +1,8 @@
-//! Klondike Coach: a Klondike training program with verified deals.
+//! Klondike solitaire with verified, solvable deals.
 
 pub mod cards;
-pub mod coach;
 pub mod deals;
 pub mod difficulty;
-pub mod lessons;
 pub mod moves;
 pub mod pool;
 pub mod solver;

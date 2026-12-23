@@ -1548,16 +1548,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e2db585e1d738fc771bf08a151420d3ed193d9d895a36df7f6f8a9456b911ddc"
 
 [[package]]
-name = "klondike-coach"
-version = "1.0.0"
-dependencies = [
- "eframe",
- "egui",
- "serde",
- "serde_json",
-]
-
-[[package]]
 name = "libc"
 version = "0.2.191"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2652,6 +2642,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "dd538fb6910ac1099850255cf94a94df6551fbdd602454387d0adb2d1ca6dead"
 dependencies = [
  "serde",
+]
+
+[[package]]
+name = "solvable-klondike"
+version = "1.0.0"
+dependencies = [
+ "eframe",
+ "egui",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
