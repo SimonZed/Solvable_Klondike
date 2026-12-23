@@ -81,7 +81,6 @@ enum NewDealTab {
     ByLevel,
     Numbered,
     Random,
-    Import,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -302,7 +301,6 @@ struct KlondikeApp {
     new_level: u8,
     new_draw: u8,
     number_text: String,
-    import_text: String,
     new_deal_error: Option<String>,
     pending_deal: Option<PendingDeal>,
     solve_job: Option<SolveJob>,
@@ -340,7 +338,6 @@ impl KlondikeApp {
             modal: Modal::None,
             new_deal_tab: NewDealTab::ByLevel,
             number_text: String::new(),
-            import_text: String::new(),
             new_deal_error: None,
             pending_deal: None,
             solve_job: None,
@@ -1804,7 +1801,6 @@ enum DealRequest {
     Level { level: u8, draw: u8 },
     Number { number: u64, draw: u8 },
     Random { draw: u8 },
-    Import { text: String },
 }
 
 fn make_item(
@@ -1910,16 +1906,6 @@ fn create_deal(request: DealRequest) -> Result<DealOutcome, String> {
                 last_error
             })
         }
-        DealRequest::Import { text } => {
-            let state = State::from_json(&text)
-                .map_err(|error| format!("This position could not be read: {}", error))?;
-            if state.total_cards() != 52 {
-                return Err("An imported position must contain all 52 cards.".into());
-            }
-            let item = make_item(&state, 0, "import", config)
-                .map_err(|(message, _)| message)?;
-            Ok(DealOutcome { item, state })
-        }
     }
 }
 
@@ -1991,16 +1977,6 @@ impl KlondikeApp {
                     draw: self.new_draw,
                 });
             }
-            NewDealTab::Import => {
-                if self.import_text.trim().is_empty() {
-                    self.new_deal_error =
-                        Some("Paste a position copied with \"Copy position\" first.".into());
-                    return;
-                }
-                self.request_new_deal(DealRequest::Import {
-                    text: self.import_text.clone(),
-                });
-            }
         }
     }
 
@@ -2061,7 +2037,7 @@ impl KlondikeApp {
                 if Self::modal_header(
                     ui,
                     "New deal",
-                    "Choose a difficulty, a deal number, a random deal or a position.",
+                    "Choose a difficulty, a deal number or a random deal.",
                     p,
                 ) {
                     close = true;
@@ -2071,7 +2047,6 @@ impl KlondikeApp {
                     ("By level", NewDealTab::ByLevel),
                     ("Numbered", NewDealTab::Numbered),
                     ("Random", NewDealTab::Random),
-                    ("Import", NewDealTab::Import),
                 ];
                 ui.horizontal(|ui| {
                     for (label, tab) in tabs {
@@ -2240,20 +2215,6 @@ impl KlondikeApp {
                                 }
                             }
                         });
-                    }
-                    NewDealTab::Import => {
-                        ui.label(theme::body(
-                            "Paste a position copied with the \"Copy position\" button. It must contain all 52 cards. The solver checks it before the game starts.",
-                            12.0,
-                            p.muted,
-                        ));
-                        ui.add_space(8.0);
-                        ui.add(
-                            egui::TextEdit::multiline(&mut self.import_text)
-                                .desired_rows(7)
-                                .desired_width(f32::INFINITY)
-                                .hint_text("Paste the position here…"),
-                        );
                     }
                 }
                 ui.add_space(10.0);

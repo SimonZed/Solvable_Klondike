@@ -92,8 +92,7 @@ impl Deal {
 
     pub fn source_label(&self) -> &'static str {
         self.source.label()
-    }
-}
+    }}
 
 /// Deterministic shuffle: Fisher-Yates with a SplitMix64 generator.
 pub fn shuffle_for_seed(seed: u64) -> Vec<u8> {

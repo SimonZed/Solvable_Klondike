@@ -225,7 +225,7 @@ impl State {
         hash
     }
 
-    /// JSON export, used by the import tab and "Copy position".
+    /// JSON export, used to save a position as text.
     pub fn to_json(&self) -> String {
         serde_json::to_string(self).unwrap_or_default()
     }
