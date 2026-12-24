@@ -48,11 +48,13 @@ presented as playable.
 - Statistics dashboard: games, win rate, average time, per-level record and
   recent games.
 - Light felt and dark felt themes, adjustable auto-play.
+- Quiet background music, with an On/Off switch in the Settings dialog; the
+  choice is kept.
 - **Reset all progress** in the Settings dialog, with a confirmation. It
   permanently erases the list of won deals, all statistics and recent games and
   the game in progress, and puts the pool back to its starter deals, which the
   background worker then completes. Your preferences are kept: theme, auto-play,
-  card animation, default draw mode and level.
+  card animation, music, default draw mode and level.
 - **Reset preferences**, a separate button with its own confirmation. It puts
   those preferences back to their defaults and leaves the won deals, the pool,
   the statistics and the game in progress alone.
@@ -62,7 +64,8 @@ presented as playable.
 
 ## Build and run
 
-Requirements: a recent Rust toolchain (2021 edition).
+Requirements: a recent Rust toolchain (2021 edition). On Linux, the sound also
+needs the ALSA development files (`libasound2-dev` on Debian and Ubuntu).
 
 ```powershell
 cargo run --release
@@ -115,6 +118,7 @@ cargo test --release
 cargo run --release --example bench_solver -- 1 1 50
 cargo run --release --example bench_outlook -- 1 1 30
 cargo run --release --example gen_starter
+cargo run --release --example export_music -- target/music.wav
 ```
 
 `bench_solver` measures the solver on a range of numbered deals.
@@ -123,6 +127,7 @@ games.
 `gen_starter` regenerates the embedded starter pack; it writes
 `src/starter_deals.json`, and every generated solution is replay-checked
 before it is kept.
+`export_music` writes the background music to a WAV file.
 
 The solver is a depth-first search with move ordering, a transposition table
 over canonical positions (column order does not matter) and a few randomized
@@ -132,4 +137,6 @@ length, with thresholds calibrated separately for draw-one and draw-three.
 ## Credits and scope
 
 The program is an independent Klondike implementation. Cards are drawn by the
-application itself, and the interface uses system fonts when available.
+application itself, and the interface uses system fonts when available. The
+background music is an original piece composed by Claude for this game: its
+notes and its sound are in `src/music.rs`, with no recording or existing tune.

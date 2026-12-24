@@ -1,7 +1,7 @@
 //! Persistent player profile: settings and statistics.
 //!
 //! Settings are the player's preferences: theme, auto-play, card animations,
-//! default draw mode and default level. Statistics are the game and win
+//! background music, default draw mode and default level. Statistics are the game and win
 //! counts, in total and per level, the total time of the won games and the 30
 //! most recent games. `reset_statistics` clears the statistics and keeps the
 //! settings; `reset_settings` does the opposite. Settings and statistics are saved together in `profile.json`; an unreadable file is
@@ -28,6 +28,9 @@ pub struct Settings {
     /// Say beside the board whether the deal can still be won.
     #[serde(default = "yes")]
     pub deal_status: bool,
+    /// Play the background music.
+    #[serde(default = "yes")]
+    pub music: bool,
     #[serde(default = "one")]
     pub draw: u8,
     #[serde(default = "one")]
@@ -49,6 +52,7 @@ impl Default for Settings {
             animations: true,
             valid_moves: true,
             deal_status: true,
+            music: true,
             draw: 1,
             level: 1,
         }
@@ -192,14 +196,14 @@ mod tests {
     }
 
     #[test]
-    fn the_panel_choices_are_kept_and_start_on() {
+    fn the_panel_and_music_choices_are_kept_and_start_on() {
         // A profile saved before the switches existed.
         let old: Settings = serde_json::from_str(r#"{"dark":true,"draw":3}"#).unwrap();
-        assert!(old.valid_moves && old.deal_status);
-        let off = Settings { valid_moves: false, deal_status: false, ..old };
+        assert!(old.valid_moves && old.deal_status && old.music);
+        let off = Settings { valid_moves: false, deal_status: false, music: false, ..old };
         let text = serde_json::to_string(&off).unwrap();
         let kept: Settings = serde_json::from_str(&text).unwrap();
-        assert!(!kept.valid_moves && !kept.deal_status);
+        assert!(!kept.valid_moves && !kept.deal_status && !kept.music);
     }
 
     fn used_profile() -> Profile {
@@ -210,6 +214,7 @@ mod tests {
                 animations: false,
                 valid_moves: false,
                 deal_status: false,
+                music: false,
                 draw: 3,
                 level: 4,
             },
@@ -235,7 +240,7 @@ mod tests {
 
         let settings = &profile.settings;
         assert!(!settings.dark && settings.safe_autoplay && settings.animations);
-        assert!(settings.valid_moves && settings.deal_status);
+        assert!(settings.valid_moves && settings.deal_status && settings.music);
         assert_eq!((settings.draw, settings.level), (1, 1));
         assert_eq!((profile.games, profile.wins, profile.total_seconds), (7, 3, 600));
         assert_eq!(profile.wins_by_level, [1, 0, 2, 0, 0]);
@@ -254,6 +259,7 @@ mod tests {
         assert!(profile.recent.is_empty());
         let settings = &profile.settings;
         assert!(settings.dark && !settings.safe_autoplay && !settings.animations);
+        assert!(!settings.music);
         assert_eq!((settings.draw, settings.level), (3, 4));
     }
 }

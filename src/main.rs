@@ -5,8 +5,8 @@
 //! and input, the sidebar with the deal summary, the valid moves (a click on
 //! their panel shows them on the board) and the deal status,
 //! and the New deal, Statistics, Settings, Restart and Reset confirmation and Win dialogs.
-//! The Tutorial dialog is in `tutorial.rs`. The rules, solver,
-//! deal pool, statistics and theme live in the library modules.
+//! The Tutorial dialog is in `tutorial.rs` and the music player in `audio.rs`.
+//! The rules, solver, deal pool, statistics, theme and the music itself live in the library modules.
 //!
 //! Deals come from the pool of verified deals, or are solved on request in a
 //! background thread. When a deal is won, with or without the walkthrough, it
@@ -24,7 +24,7 @@
 //! the next launch starts a new deal.
 //!
 //! Settings has two separate resets, each with its own confirmation. "Reset
-//! preferences" restores the default theme, auto-play, card animation, both sidebar panels, draw
+//! preferences" restores the default theme, auto-play, card animation, both sidebar panels, music, draw
 //! mode and level, and touches nothing else. "Reset all progress" erases the won
 //! deals, statistics and recent games, puts the pool back to the starter deals,
 //! drops the game in progress without recording it and starts a new deal; it
@@ -33,6 +33,7 @@
 // Release builds run without a console window; debug builds keep it for messages.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod audio;
 mod tutorial;
 
 use std::collections::HashMap;
@@ -480,6 +481,7 @@ struct KlondikeApp {
     moves_shown_for: Option<State>,
     outlook: OutlookWatch,
     tutorial: tutorial::Place,
+    music: audio::Music,
 }
 
 impl KlondikeApp {
@@ -520,6 +522,7 @@ impl KlondikeApp {
             moves_shown_for: None,
             outlook: OutlookWatch::default(),
             tutorial: tutorial::Place::default(),
+            music: audio::Music::new(),
         };
         if let Some(saved) = SavedGame::load(&saved_game_path()) {
             app.game = Some(Game::from_saved(saved));
@@ -3036,6 +3039,19 @@ impl KlondikeApp {
                             self.profile.save();
                         }
                         ui.add_space(10.0);
+                        ui.label(theme::small_caps("Sound", 9.5, p.muted));
+                        ui.horizontal(|ui| {
+                            ui.label(theme::body("Background music", 12.0, p.ink));
+                            let (rect, _) =
+                                ui.allocate_exact_size(Vec2::new(76.0, 24.0), Sense::hover());
+                            let on = self.profile.settings.music;
+                            let id = Id::new("music_switch");
+                            if on_off_switch(ui, rect, id, on, "Background music", p) {
+                                self.profile.settings.music = !on;
+                                self.profile.save();
+                            }
+                        });
+                        ui.add_space(10.0);
                         ui.label(theme::small_caps("Default game", 9.5, p.muted));
                         ui.horizontal(|ui| {
                             ui.label(theme::body("Draw mode", 12.0, p.ink));
@@ -3173,7 +3189,7 @@ impl KlondikeApp {
                     ),
                     (
                         "Kept",
-                        "Your preferences: theme, auto-play, card animation, default draw mode and level.",
+                        "Your preferences: theme, auto-play, card animation, music, default draw mode and level.",
                     ),
                 ],
                 "Reset progress",
@@ -3184,7 +3200,7 @@ impl KlondikeApp {
                 [
                     (
                         "Back to defaults",
-                        "Theme, auto-play, card animation, Valid moves and Deal status panels, default draw mode and level.",
+                        "Theme, auto-play, card animation, Valid moves and Deal status panels, music, default draw mode and level.",
                     ),
                     (
                         "Kept",
@@ -3433,6 +3449,7 @@ impl eframe::App for KlondikeApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll_deal();
         self.poll_solve();
+        self.music.set(self.profile.settings.music);
         if self.profile.settings.dark != self.last_dark {
             theme::apply_visuals(ctx, &self.profile.settings);
             self.last_dark = self.profile.settings.dark;
