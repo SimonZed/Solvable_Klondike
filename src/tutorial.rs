@@ -254,7 +254,7 @@ const PARTS: [Part; 2] = [
                     Number(1, "Light felt or Dark felt: the colors of the program."),
                     Number(2, "Safe auto-play: lets cards that you no longer need go up by themselves."),
                     Number(3, "Card lift and drag preview: shows the card moving with the mouse."),
-                    Number(4, "Background music: a quiet tune that plays while you play. Click the On/Off switch to stop it or to hear it again. Your choice is kept."),
+                    Number(4, "Background music: a quiet tune that plays while you play. Click the On/Off switch to stop it or to hear it again. Five tunes are listed below the switch: click a name to hear that one. After a click, wait a few seconds for the music to start. Your choices are kept."),
                     Number(5, "Default game: the draw mode and the level suggested for your next deals."),
                     Item(Plain, "Reset preferences", "puts these choices back as they were at first, and turns the music and both help panels back on. Your results are kept."),
                     Item(Bad, "Reset all progress", "erases your statistics, the list of deals you have won and your current deal, for good. The program asks you first."),

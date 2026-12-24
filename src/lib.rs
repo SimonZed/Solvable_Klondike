@@ -12,3 +12,4 @@ pub mod solver;
 pub mod state;
 pub mod stats;
 pub mod theme;
+pub mod tunes;

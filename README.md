@@ -48,8 +48,8 @@ presented as playable.
 - Statistics dashboard: games, win rate, average time, per-level record and
   recent games.
 - Light felt and dark felt themes, adjustable auto-play.
-- Quiet background music, with an On/Off switch in the Settings dialog; the
-  choice is kept.
+- Quiet background music: five tunes to choose from in the Settings dialog, with
+  an On/Off switch. The choices are kept.
 - **Reset all progress** in the Settings dialog, with a confirmation. It
   permanently erases the list of won deals, all statistics and recent games and
   the game in progress, and puts the pool back to its starter deals, which the
@@ -118,7 +118,7 @@ cargo test --release
 cargo run --release --example bench_solver -- 1 1 50
 cargo run --release --example bench_outlook -- 1 1 30
 cargo run --release --example gen_starter
-cargo run --release --example export_music -- target/music.wav
+cargo run --release --example export_music -- target
 ```
 
 `bench_solver` measures the solver on a range of numbered deals.
@@ -127,7 +127,7 @@ games.
 `gen_starter` regenerates the embedded starter pack; it writes
 `src/starter_deals.json`, and every generated solution is replay-checked
 before it is kept.
-`export_music` writes the background music to a WAV file.
+`export_music` writes each piece of background music to a WAV file.
 
 The solver is a depth-first search with move ordering, a transposition table
 over canonical positions (column order does not matter) and a few randomized
@@ -138,5 +138,6 @@ length, with thresholds calibrated separately for draw-one and draw-three.
 
 The program is an independent Klondike implementation. Cards are drawn by the
 application itself, and the interface uses system fonts when available. The
-background music is an original piece composed by Claude for this game: its
-notes and its sound are in `src/music.rs`, with no recording or existing tune.
+five pieces of background music are original, composed by Claude for this game:
+their notes are in `src/tunes.rs` and their sound is made in `src/music.rs`, with
+no recording or existing tune.

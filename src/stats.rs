@@ -31,6 +31,9 @@ pub struct Settings {
     /// Play the background music.
     #[serde(default = "yes")]
     pub music: bool,
+    /// The piece to play, from 1.
+    #[serde(default = "one")]
+    pub tune: u8,
     #[serde(default = "one")]
     pub draw: u8,
     #[serde(default = "one")]
@@ -53,6 +56,7 @@ impl Default for Settings {
             valid_moves: true,
             deal_status: true,
             music: true,
+            tune: 1,
             draw: 1,
             level: 1,
         }
@@ -200,10 +204,12 @@ mod tests {
         // A profile saved before the switches existed.
         let old: Settings = serde_json::from_str(r#"{"dark":true,"draw":3}"#).unwrap();
         assert!(old.valid_moves && old.deal_status && old.music);
-        let off = Settings { valid_moves: false, deal_status: false, music: false, ..old };
+        assert_eq!(old.tune, 1);
+        let off = Settings { valid_moves: false, deal_status: false, music: false, tune: 3, ..old };
         let text = serde_json::to_string(&off).unwrap();
         let kept: Settings = serde_json::from_str(&text).unwrap();
         assert!(!kept.valid_moves && !kept.deal_status && !kept.music);
+        assert_eq!(kept.tune, 3);
     }
 
     fn used_profile() -> Profile {
@@ -215,6 +221,7 @@ mod tests {
                 valid_moves: false,
                 deal_status: false,
                 music: false,
+                tune: 5,
                 draw: 3,
                 level: 4,
             },
@@ -241,6 +248,7 @@ mod tests {
         let settings = &profile.settings;
         assert!(!settings.dark && settings.safe_autoplay && settings.animations);
         assert!(settings.valid_moves && settings.deal_status && settings.music);
+        assert_eq!(settings.tune, 1);
         assert_eq!((settings.draw, settings.level), (1, 1));
         assert_eq!((profile.games, profile.wins, profile.total_seconds), (7, 3, 600));
         assert_eq!(profile.wins_by_level, [1, 0, 2, 0, 0]);
@@ -260,6 +268,7 @@ mod tests {
         let settings = &profile.settings;
         assert!(settings.dark && !settings.safe_autoplay && !settings.animations);
         assert!(!settings.music);
+        assert_eq!(settings.tune, 5);
         assert_eq!((settings.draw, settings.level), (3, 4));
     }
 }

@@ -2,7 +2,7 @@
 //! preparation of the piece nor a slow sound device can hold up the game.
 //!
 //! Turning the music off closes the sound device; turning it back on goes on
-//! from the same place. Without a sound device, or when it is unplugged, the
+//! from the same place. Another piece starts from its beginning. Without a sound device, or when it is unplugged, the
 //! game stays silent and tries again every few seconds.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -15,19 +15,21 @@ use rodio::cpal::ErrorKind;
 use rodio::{ChannelCount, DeviceSinkBuilder, MixerDeviceSink, Player, SampleRate, Source};
 
 use solvable_klondike::music;
+use solvable_klondike::tunes::TUNES;
 
 /// Kept low: the music stays behind the game.
 const VOLUME: f32 = 0.22;
 const RETRY: Duration = Duration::from_secs(3);
 
 enum Event {
-    Switch(bool),
+    /// The piece to play, as its place in `TUNES`, or silence.
+    Play(Option<usize>),
     /// The sound device with this number stopped working.
     Lost(u32),
 }
 
 pub struct Music {
-    on: bool,
+    playing: Option<usize>,
     events: Sender<Event>,
 }
 
@@ -36,54 +38,68 @@ impl Music {
         let (events, inbox) = mpsc::channel();
         let lost = events.clone();
         thread::spawn(move || run(inbox, lost));
-        Self { on: false, events }
+        Self { playing: None, events }
     }
 
     /// Called at each frame with the player's choice; only a change does something.
-    pub fn set(&mut self, on: bool) {
-        if on != self.on {
-            self.on = on;
-            let _ = self.events.send(Event::Switch(on));
+    pub fn set(&mut self, choice: Option<usize>) {
+        if choice != self.playing {
+            self.playing = choice;
+            let _ = self.events.send(Event::Play(choice));
         }
     }
 }
 
 fn run(inbox: Receiver<Event>, lost: Sender<Event>) {
-    let mut on = false;
-    let mut piece: Option<Arc<[i16]>> = None;
-    let place = Arc::new(AtomicUsize::new(0));
+    let mut wanted: Option<usize> = None;
+    let mut piece: Option<(usize, Arc<[i16]>)> = None;
+    let mut place = Arc::new(AtomicUsize::new(0));
     let mut output: Option<(MixerDeviceSink, Player)> = None;
     let mut number = 0;
     loop {
-        let event = if on && output.is_none() {
+        let first = if wanted.is_some() && output.is_none() {
             inbox.recv_timeout(RETRY)
         } else {
             inbox.recv().map_err(|_| RecvTimeoutError::Disconnected)
         };
-        match event {
-            Ok(Event::Switch(choice)) => on = choice,
-            Ok(Event::Lost(which)) => {
-                if which == number {
-                    output = None;
-                }
-                // The device is opened again after a pause, not at once.
-                continue;
-            }
-            Err(RecvTimeoutError::Timeout) => {}
-            Err(RecvTimeoutError::Disconnected) => return,
+        if matches!(first, Err(RecvTimeoutError::Disconnected)) {
+            return;
         }
-        if !on {
+        // Only the last of several quick choices is prepared. A lost device is
+        // opened again after a pause, not at once.
+        let mut open_now = first.is_err();
+        for event in first.into_iter().chain(inbox.try_iter()) {
+            match event {
+                Event::Play(choice) => {
+                    wanted = choice;
+                    open_now = true;
+                }
+                Event::Lost(which) if which == number => output = None,
+                Event::Lost(_) => {}
+            }
+        }
+        let loaded = piece.as_ref().map(|(tune, _)| *tune);
+        if output.is_some() && wanted != loaded {
             if let Some((_, player)) = &output {
                 fade(player, VOLUME, 0.0);
             }
             output = None;
-        } else if output.is_none() {
-            let samples = piece.get_or_insert_with(|| music::render().into()).clone();
+        }
+        let Some(tune) = wanted else { continue };
+        if output.is_some() || !open_now {
+            continue;
+        }
+        if loaded != Some(tune) {
+            piece = Some((tune, music::render(&TUNES[tune]).into()));
+            place = Arc::new(AtomicUsize::new(0));
+        }
+        if let Some((_, samples)) = &piece {
             number += 1;
-            output = open(Looped { samples, place: place.clone() }, number, lost.clone());
-            if let Some((_, player)) = &output {
-                fade(player, 0.0, VOLUME);
-            }
+            let source = Looped { samples: samples.clone(), place: place.clone() };
+            output = open(source, number, lost.clone());
+        }
+        if let Some((_, player)) = &output {
+            fade(player, 0.0, VOLUME);
         }
     }
 }

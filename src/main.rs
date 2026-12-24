@@ -59,8 +59,9 @@ use solvable_klondike::pool::{start_worker, Pool, PoolItem, WorkerHandle, POOL_T
 use solvable_klondike::saved_game::{saved_game_path, SavedGame};
 use solvable_klondike::solver::{solve, SolveConfig, SolveResult};
 use solvable_klondike::state::{State, DRAW_ONE, DRAW_THREE, TABLEAU_COLUMNS};
-use solvable_klondike::stats::Profile;
+use solvable_klondike::stats::{Profile, Settings};
 use solvable_klondike::theme::{self, Palette};
+use solvable_klondike::tunes::TUNES;
 
 fn main() -> eframe::Result<()> {
     let options = eframe::NativeOptions {
@@ -1512,6 +1513,39 @@ fn on_off_switch(ui: &Ui, rect: Rect, id: Id, on: bool, name: &str, p: &Palette)
     let x = if on { track.right() - 11.0 } else { track.left() + 11.0 };
     painter.circle_filled(Pos2::new(x, track.center().y), 7.0, if on { p.paper } else { p.muted });
     response.clicked()
+}
+
+/// The music switch and the choice of the piece. Choosing a piece also turns the
+/// music on, to hear it. Returns whether something changed.
+fn music_settings(ui: &mut Ui, settings: &mut Settings, p: &Palette) -> bool {
+    let mut changed = false;
+    ui.horizontal(|ui| {
+        ui.label(theme::body("Background music", 12.0, p.ink));
+        let (rect, _) = ui.allocate_exact_size(Vec2::new(76.0, 24.0), Sense::hover());
+        if on_off_switch(ui, rect, Id::new("music_switch"), settings.music, "Background music", p) {
+            settings.music = !settings.music;
+            changed = true;
+        }
+    });
+    ui.horizontal_wrapped(|ui| {
+        for (number, tune) in (1u8..).zip(&TUNES) {
+            let active = settings.tune == number;
+            let text = RichText::new(tune.name)
+                .font(theme::sans(12.0))
+                .color(if active { p.ink } else { p.muted });
+            let button = egui::Button::new(text)
+                .fill(if active { p.amber_soft } else { p.paper2 })
+                .stroke(Stroke::new(1.0_f32, if active { p.gold } else { p.line_strong }))
+                .corner_radius(7)
+                .min_size(Vec2::new(0.0, 28.0));
+            if ui.add(button).clicked() {
+                settings.tune = number;
+                settings.music = true;
+                changed = true;
+            }
+        }
+    });
+    changed
 }
 
 /// Legal moves that move a card, one for each destination. Drawing from the
@@ -3040,17 +3074,9 @@ impl KlondikeApp {
                         }
                         ui.add_space(10.0);
                         ui.label(theme::small_caps("Sound", 9.5, p.muted));
-                        ui.horizontal(|ui| {
-                            ui.label(theme::body("Background music", 12.0, p.ink));
-                            let (rect, _) =
-                                ui.allocate_exact_size(Vec2::new(76.0, 24.0), Sense::hover());
-                            let on = self.profile.settings.music;
-                            let id = Id::new("music_switch");
-                            if on_off_switch(ui, rect, id, on, "Background music", p) {
-                                self.profile.settings.music = !on;
-                                self.profile.save();
-                            }
-                        });
+                        if music_settings(ui, &mut self.profile.settings, p) {
+                            self.profile.save();
+                        }
                         ui.add_space(10.0);
                         ui.label(theme::small_caps("Default game", 9.5, p.muted));
                         ui.horizontal(|ui| {
@@ -3449,7 +3475,9 @@ impl eframe::App for KlondikeApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll_deal();
         self.poll_solve();
-        self.music.set(self.profile.settings.music);
+        let settings = &self.profile.settings;
+        let tune = (settings.tune as usize).clamp(1, TUNES.len()) - 1;
+        self.music.set(settings.music.then_some(tune));
         if self.profile.settings.dark != self.last_dark {
             theme::apply_visuals(ctx, &self.profile.settings);
             self.last_dark = self.profile.settings.dark;
@@ -3524,6 +3552,64 @@ impl Drop for KlondikeApp {
         }
         self.profile.save();
         self.save_game();
+    }
+}
+
+#[cfg(test)]
+mod music_settings_tests {
+    use super::*;
+
+    /// Click at `at`, and tell whether something changed.
+    fn click(ctx: &egui::Context, settings: &mut Settings, at: Pos2) -> bool {
+        let p = theme::palette(false);
+        let mut changed = false;
+        let press = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::default(),
+        };
+        for events in [vec![egui::Event::PointerMoved(at)], vec![press(true)], vec![press(false)]] {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1000.0, 580.0))),
+                events,
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().frame(Frame::new()).show(ctx, |ui| {
+                    // The dialog is this wide: the names must wrap inside it.
+                    let shown = ui.allocate_ui(Vec2::new(500.0, 200.0), |ui| {
+                        changed |= music_settings(ui, settings, &p);
+                    });
+                    let width = shown.response.rect.width();
+                    assert!(width <= 500.5, "{width}");
+                });
+            });
+        }
+        changed
+    }
+
+    #[test]
+    fn every_piece_can_be_chosen_and_the_music_turned_off() {
+        let ctx = egui::Context::default();
+        theme::apply_fonts(&ctx);
+        let mut settings = Settings::default();
+        let mut chosen = Vec::new();
+        let mut turned_off = false;
+        for y in (4..120).step_by(8) {
+            for x in (4..500).step_by(16) {
+                let before = settings.clone();
+                if click(&ctx, &mut settings, Pos2::new(x as f32, y as f32)) {
+                    if settings.music && !chosen.contains(&settings.tune) {
+                        chosen.push(settings.tune);
+                    }
+                    turned_off |= before.music && !settings.music && before.tune == settings.tune;
+                }
+            }
+        }
+        chosen.sort();
+        assert_eq!(chosen, [1, 2, 3, 4, 5]);
+        assert!(turned_off);
     }
 }
 
