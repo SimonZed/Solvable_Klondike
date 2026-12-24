@@ -898,6 +898,8 @@ enum Hit {
 struct ColumnGeom {
     x: f32,
     cards: Vec<Rect>,
+    /// How much of a covered face-up card stays visible.
+    strip: f32,
     empty: Rect,
 }
 
@@ -907,6 +909,27 @@ impl ColumnGeom {
     fn card_rect(&self, index: usize) -> Option<Rect> {
         self.cards.get(index).copied()
     }
+}
+
+/// Vertical offsets below a face-down and below a face-up card, for a column
+/// with `room` to spread under its first card. A long column squeezes its card
+/// backs first, so the rank and suit of the face-up cards stay readable.
+fn column_offsets(card_h: f32, room: f32, down: usize, up: usize) -> (f32, f32) {
+    let (down_full, up_full) = (card_h * 0.18, card_h * 0.27);
+    let min_off = card_h * 0.06;
+    let covered = up.saturating_sub(1) as f32;
+    let down = down as f32;
+    let down_off = if down > 0.0 {
+        ((room - covered * up_full) / down).clamp(min_off, down_full)
+    } else {
+        down_full
+    };
+    let up_off = if covered > 0.0 {
+        ((room - down * down_off) / covered).clamp(min_off, up_full)
+    } else {
+        up_full
+    };
+    (down_off, up_off)
 }
 
 struct BoardLayout {
@@ -948,33 +971,18 @@ impl BoardLayout {
         }
         let tableau_top = row_y + card_h + 30.0;
         let avail = (inner.bottom() - tableau_top).max(60.0);
-        let mut needed = 0.0f32;
-        for (index, column) in state.columns.iter().enumerate() {
-            if column.is_empty() {
-                continue;
-            }
-            let down = state.face_down_count(index);
-            let up = state.face_up[index] as usize;
-            let h = down as f32 * card_h * 0.18
-                + up.saturating_sub(1) as f32 * card_h * 0.27
-                + card_h;
-            needed = needed.max(h);
-        }
-        // Only the offsets shrink; the last card of a column keeps its height.
-        let scale = if needed > avail {
-            ((avail - card_h) / (needed - card_h)).clamp(0.22, 1.0)
-        } else {
-            1.0
-        };
-        let down_off = (card_h * 0.18).max(5.0) * scale;
-        let up_off = (card_h * 0.27).max(7.0) * scale;
-
         let mut columns = Vec::with_capacity(7);
         for index in 0..TABLEAU_COLUMNS {
             let x = start_x + index as f32 * (card_w + gap);
             let mut cards = Vec::new();
             let mut y = tableau_top;
             let column = &state.columns[index];
+            let (down_off, up_off) = column_offsets(
+                card_h,
+                avail - card_h,
+                state.face_down_count(index) as usize,
+                state.face_up[index] as usize,
+            );
             for card_index in 0..column.len() {
                 cards.push(Rect::from_min_size(
                     Pos2::new(x, y),
@@ -990,7 +998,7 @@ impl BoardLayout {
                 Pos2::new(x, tableau_top),
                 Vec2::new(card_w, card_h),
             );
-            columns.push(ColumnGeom { x, cards, empty });
+            columns.push(ColumnGeom { x, cards, strip: up_off, empty });
         }
 
         BoardLayout {
@@ -1047,7 +1055,16 @@ fn hover_hit(layout: &BoardLayout, state: &State, pos: Option<Pos2>) -> Option<H
     }
 }
 
-fn paint_card_face(painter: &egui::Painter, rect: Rect, card: u8, p: &Palette, outline: bool) {
+/// Paints a face-up card. The rank and suit sit side by side at the top, sized
+/// to fit in `strip`, the height left visible when another card covers this one.
+fn paint_card_face(
+    painter: &egui::Painter,
+    rect: Rect,
+    strip: f32,
+    card: u8,
+    p: &Palette,
+    outline: bool,
+) {
     let radius = (rect.width() * 0.08).clamp(4.0, 9.0) as u8;
     let shadow = Rect::from_min_max(
         Pos2::new(rect.left() + 1.0, rect.top() + 3.0),
@@ -1068,23 +1085,25 @@ fn paint_card_face(painter: &egui::Painter, rect: Rect, card: u8, p: &Palette, o
     );
     let color = if cards::is_red(card) { p.red } else { Color32::from_rgb(0x20, 0x26, 0x24) };
     let rank_size = (rect.width() * 0.21).clamp(9.0, 20.0);
-    let suit_size = (rect.width() * 0.23).clamp(9.0, 21.0);
     let center_size = (rect.width() * 0.52).clamp(14.0, 52.0);
     let pad = (rect.width() * 0.09).max(3.0);
     let rank_label = cards::rank_label(card);
     let suit_symbol = cards::SUIT_SYMBOLS[cards::suit(card) as usize];
-    painter.text(
-        Pos2::new(rect.left() + pad, rect.top() + pad),
-        Align2::LEFT_TOP,
+    let corner_size = rank_size.min(strip * 0.9);
+    let corner_y = rect.top() + (pad + rank_size * 0.6).min(strip * 0.5);
+    let corner_font = FontId::new(corner_size, egui::FontFamily::Proportional);
+    let rank_rect = painter.text(
+        Pos2::new(rect.left() + pad, corner_y),
+        Align2::LEFT_CENTER,
         rank_label,
-        FontId::new(rank_size, egui::FontFamily::Proportional),
+        corner_font.clone(),
         color,
     );
     painter.text(
-        Pos2::new(rect.left() + pad, rect.top() + pad + rank_size * 0.92),
-        Align2::LEFT_TOP,
+        Pos2::new(rank_rect.right() + corner_size * 0.2, corner_y),
+        Align2::LEFT_CENTER,
         suit_symbol,
-        FontId::new(suit_size, egui::FontFamily::Proportional),
+        corner_font,
         color,
     );
     if rect.height() > 40.0 {
@@ -1252,7 +1271,7 @@ fn paint_board(
                 StrokeKind::Inside,
             );
         }
-        paint_card_face(painter, layout.waste, card, p, outline);
+        paint_card_face(painter, layout.waste, layout.card_h, card, p, outline);
     } else {
         paint_empty_slot(painter, layout.waste, p, None);
     }
@@ -1264,7 +1283,7 @@ fn paint_board(
             Some(card) => {
                 let outline = matches!(hover, Some(Hit::Foundation(index)) if index == suit)
                     || selected == Some(Selection::Foundation(suit));
-                paint_card_face(painter, rect, card, p, outline);
+                paint_card_face(painter, rect, layout.card_h, card, p, outline);
                 painter.text(
                     Pos2::new(rect.right() - 5.0, rect.bottom() + 3.0),
                     Align2::RIGHT_TOP,
@@ -1296,14 +1315,16 @@ fn paint_board(
             }
             _ => None,
         };
+        // A raised run must not hide the corner of the card it rests on.
+        let lift = if animations { (geom.strip * 0.16).min(7.0) } else { 0.0 };
         for (card_index, &card) in column.iter().enumerate() {
             let Some(card_rect) = geom.card_rect(card_index) else {
                 continue;
             };
             let mut rect = card_rect;
             if let Some((start, _)) = selected_range {
-                if card_index >= start && animations {
-                    rect = rect.translate(Vec2::new(0.0, -7.0));
+                if card_index >= start {
+                    rect = rect.translate(Vec2::new(0.0, -lift));
                 }
             }
             let outline = if let Some((start, _)) = selected_range {
@@ -1312,14 +1333,15 @@ fn paint_board(
                 matches!(hover, Some(Hit::Column { column, index: at }) if column == index && at == card_index && state.is_face_up(index, card_index))
             };
             if state.is_face_up(index, card_index) {
-                paint_card_face(painter, rect, card, p, outline);
+                let strip = if card_index + 1 == len { layout.card_h } else { geom.strip };
+                paint_card_face(painter, rect, strip, card, p, outline);
             } else {
                 paint_card_back(painter, rect, p, false);
             }
         }
         if selected_range.is_some() {
             if let Some(top) = geom.cards.last() {
-                let glow = top.translate(Vec2::new(0.0, if animations { -7.0 } else { 0.0 }));
+                let glow = top.translate(Vec2::new(0.0, -lift));
                 painter.rect_stroke(
                     glow,
                     CornerRadius::same(7),
@@ -1343,13 +1365,18 @@ fn paint_board(
                 ghost_state.foundation_top(suit as u8).into_iter().collect()
             }
         };
+        let step = match source {
+            Selection::Column { column, .. } => layout.columns[column].strip,
+            _ => layout.card_h,
+        };
         let top = pointer.y - 18.0;
         for (offset, &card) in dragged.iter().enumerate() {
             let rect = Rect::from_min_size(
-                Pos2::new(pointer.x - layout.card_w / 2.0, top + offset as f32 * 22.0),
+                Pos2::new(pointer.x - layout.card_w / 2.0, top + offset as f32 * step),
                 Vec2::new(layout.card_w, layout.card_h),
             );
-            paint_card_face(painter, rect, card, p, true);
+            let strip = if offset + 1 == dragged.len() { layout.card_h } else { step };
+            paint_card_face(painter, rect, strip, card, p, true);
         }
     }
 }
@@ -3618,6 +3645,21 @@ mod board_tests {
         // Measuring the new position gives a rectangle for every card.
         let fresh = BoardLayout::compute(board_area(), &after, true);
         assert_eq!(fresh.columns[1].cards.len(), 3);
+    }
+
+    #[test]
+    fn a_long_column_squeezes_its_card_backs_before_its_faces() {
+        let card_h = 150.0;
+        assert_eq!(column_offsets(card_h, 400.0, 3, 3), (card_h * 0.18, card_h * 0.27));
+
+        let (down, up) = column_offsets(card_h, 270.0, 6, 6);
+        assert!(down < card_h * 0.18);
+        assert_eq!(up, card_h * 0.27);
+
+        // The longest column possible still fits.
+        let (down, up) = column_offsets(card_h, 181.0, 6, 13);
+        assert!(6.0 * down + 12.0 * up <= 181.5);
+        assert!(up > down);
     }
 
     #[test]
