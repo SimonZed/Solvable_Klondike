@@ -1414,6 +1414,39 @@ fn draw_metrics(painter: &egui::Painter, rect: Rect, game: Option<&Game>, p: &Pa
     }
 }
 
+/// A switch with its state written beside it. Returns whether it was clicked.
+fn on_off_switch(ui: &Ui, rect: Rect, id: Id, on: bool, name: &str, p: &Palette) -> bool {
+    let response = ui
+        .interact(rect, id, Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::WidgetType::Checkbox, true, on, name)
+    });
+    let track = Rect::from_min_max(
+        Pos2::new(rect.right() - 42.0, rect.center().y - 11.0),
+        Pos2::new(rect.right(), rect.center().y + 11.0),
+    );
+    let painter = ui.painter();
+    painter.text(
+        Pos2::new(track.left() - 8.0, rect.center().y),
+        Align2::RIGHT_CENTER,
+        if on { "On" } else { "Off" },
+        FontId::new(13.0, egui::FontFamily::Proportional),
+        p.ink,
+    );
+    let edge = if response.hovered() || response.has_focus() { p.ink } else { p.muted };
+    painter.rect(
+        track,
+        CornerRadius::same(11),
+        if on { p.gold } else { p.paper2 },
+        Stroke::new(1.0_f32, edge),
+        StrokeKind::Inside,
+    );
+    let x = if on { track.right() - 11.0 } else { track.left() + 11.0 };
+    painter.circle_filled(Pos2::new(x, track.center().y), 7.0, if on { p.paper } else { p.muted });
+    response.clicked()
+}
+
 /// Legal moves that move a card, one for each destination. Drawing from the
 /// stock and turning the waste over are left out, and so is bringing a card back
 /// from a foundation: the rules allow it, but it is hardly ever an advantage.
@@ -2001,11 +2034,13 @@ impl KlondikeApp {
     /// How many cards can legally move right now, with the stock apart: turning
     /// it over is nearly always possible and would hide that nothing else is.
     /// A click shows or hides these moves, listed here and drawn on the board.
+    /// The switch turns all of it off, which leaves only the title and itself.
     fn valid_moves_panel(&mut self, ui: &mut Ui, p: &Palette) {
         let Some(game) = &self.game else {
             return;
         };
-        let moves = card_moves(&game.state);
+        let on = self.profile.settings.valid_moves;
+        let moves = if on { card_moves(&game.state) } else { Vec::new() };
         let count = moves.len();
         let shown = count > 0 && self.moves_shown_for.as_ref() == Some(&game.state);
         let note = if game.won {
@@ -2023,7 +2058,18 @@ impl KlondikeApp {
         };
         let panel = paper_frame(p).show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.label(theme::small_caps("Valid moves", 11.0, p.muted));
+            let switch_rect = ui
+                .horizontal(|ui| {
+                    ui.label(theme::small_caps("Valid moves", 11.0, p.muted));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.allocate_exact_size(Vec2::new(74.0, 24.0), Sense::hover()).0
+                    })
+                    .inner
+                })
+                .inner;
+            if !on {
+                return switch_rect;
+            }
             ui.horizontal(|ui| {
                 ui.label(theme::heading(count.to_string(), 40.0, p.ink));
                 ui.label(theme::body(
@@ -2058,25 +2104,32 @@ impl KlondikeApp {
                     p.ink,
                 ));
             }
+            switch_rect
         });
-        if count == 0 {
-            return;
+        if count > 0 {
+            // Registered after the labels, so a click on the text counts too.
+            let rect = panel.response.rect;
+            let response = ui
+                .interact(rect, Id::new("valid_moves"), Sense::click())
+                .on_hover_cursor(egui::CursorIcon::PointingHand);
+            if shown || response.hovered() {
+                ui.painter().rect_stroke(
+                    rect,
+                    CornerRadius::same(theme::RADIUS),
+                    Stroke::new(2.0_f32, p.gold),
+                    StrokeKind::Inside,
+                );
+            }
+            if response.clicked() {
+                self.moves_shown_for = if shown { None } else { Some(game.state.clone()) };
+                ui.ctx().request_repaint();
+            }
         }
-        // Registered after the labels, so a click on the text counts too.
-        let rect = panel.response.rect;
-        let response = ui
-            .interact(rect, Id::new("valid_moves"), Sense::click())
-            .on_hover_cursor(egui::CursorIcon::PointingHand);
-        if shown || response.hovered() {
-            ui.painter().rect_stroke(
-                rect,
-                CornerRadius::same(theme::RADIUS),
-                Stroke::new(2.0_f32, p.gold),
-                StrokeKind::Inside,
-            );
-        }
-        if response.clicked() {
-            self.moves_shown_for = if shown { None } else { Some(game.state.clone()) };
+        // Registered last, so it takes its own clicks from the panel under it.
+        if on_off_switch(ui, panel.inner, Id::new("valid_moves_switch"), on, "Valid moves", p) {
+            self.profile.settings.valid_moves = !on;
+            self.profile.save();
+            self.moves_shown_for = None;
             ui.ctx().request_repaint();
         }
     }

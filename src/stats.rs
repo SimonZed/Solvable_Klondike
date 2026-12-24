@@ -22,6 +22,9 @@ pub struct Settings {
     pub safe_autoplay: bool,
     #[serde(default = "yes")]
     pub animations: bool,
+    /// Show the number of valid moves beside the board.
+    #[serde(default = "yes")]
+    pub valid_moves: bool,
     #[serde(default = "one")]
     pub draw: u8,
     #[serde(default = "one")]
@@ -41,6 +44,7 @@ impl Default for Settings {
             dark: false,
             safe_autoplay: true,
             animations: true,
+            valid_moves: true,
             draw: 1,
             level: 1,
         }
@@ -183,12 +187,23 @@ mod tests {
         assert_eq!(profile.average_time(), 0);
     }
 
+    #[test]
+    fn the_valid_moves_choice_is_kept_and_starts_on() {
+        // A profile saved before the switch existed.
+        let old: Settings = serde_json::from_str(r#"{"dark":true,"draw":3}"#).unwrap();
+        assert!(old.valid_moves);
+        let off = Settings { valid_moves: false, ..old };
+        let text = serde_json::to_string(&off).unwrap();
+        assert!(!serde_json::from_str::<Settings>(&text).unwrap().valid_moves);
+    }
+
     fn used_profile() -> Profile {
         Profile {
             settings: Settings {
                 dark: true,
                 safe_autoplay: false,
                 animations: false,
+                valid_moves: false,
                 draw: 3,
                 level: 4,
             },
