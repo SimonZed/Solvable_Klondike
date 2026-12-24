@@ -1388,11 +1388,17 @@ fn draw_metrics(painter: &egui::Painter, rect: Rect, game: Option<&Game>, p: &Pa
 }
 
 /// Legal moves that move a card, one for each destination. Drawing from the
-/// stock and turning the waste over are left out.
+/// stock and turning the waste over are left out, and so is bringing a card back
+/// from a foundation: the rules allow it, but it is hardly ever an advantage.
 fn card_moves(state: &State) -> Vec<Move> {
     legal_moves(state)
         .into_iter()
-        .filter(|mv| !matches!(mv, Move::Draw | Move::Recycle))
+        .filter(|mv| {
+            !matches!(
+                mv,
+                Move::Draw | Move::Recycle | Move::FoundationToColumn { .. }
+            )
+        })
         .collect()
 }
 
@@ -1978,6 +1984,8 @@ impl KlondikeApp {
             "You can also draw from the stock."
         } else if !game.state.waste.is_empty() {
             "You can also turn the waste back over."
+        } else if count == 0 && !legal_moves(&game.state).is_empty() {
+            "You can only bring a card back from a foundation."
         } else if count == 0 {
             "No moves left. Undo or restart."
         } else {
@@ -3511,7 +3519,8 @@ mod board_tests {
 
     #[test]
     fn every_valid_move_can_be_drawn_on_the_board() {
-        // A run, an empty column, the waste and a foundation card coming back.
+        // A run, an empty column and the waste; the 2 of hearts could come back
+        // from its foundation, which is legal but not shown.
         let mut state = state_with(&[
             &[card(9, CLUBS), card(8, HEARTS), card(7, CLUBS)],
             &[card(9, CLUBS)],
@@ -3528,7 +3537,9 @@ mod board_tests {
         assert!(moves.contains(&Move::WasteToFoundation));
         assert!(moves.contains(&Move::ColumnToColumn { src: 0, count: 2, dest: 1 }));
         assert!(moves.contains(&Move::ColumnToColumn { src: 2, count: 1, dest: 3 }));
-        assert!(moves.contains(&Move::FoundationToColumn { suit: HEARTS as usize, dest: 5 }));
+        let back = Move::FoundationToColumn { suit: HEARTS as usize, dest: 5 };
+        assert!(is_legal(&state, &back));
+        assert!(!moves.contains(&back));
         for mv in &moves {
             let (from, to) = move_rects(&layout, &state, mv).expect("the move has a place");
             assert_ne!(from, to);
