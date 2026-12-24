@@ -2,8 +2,8 @@
 //!
 //! This file is the desktop application: the window, the game in progress
 //! (moves, undo and redo, restart, win detection), the board layout, painting
-//! and input, the sidebar with the deal summary, and the New deal, Statistics,
-//! Settings, Restart and Reset confirmation and Win dialogs. The rules, solver,
+//! and input, the sidebar with the deal summary and the number of valid moves,
+//! and the New deal, Statistics, Settings, Restart and Reset confirmation and Win dialogs. The rules, solver,
 //! deal pool, statistics and theme live in the library modules.
 //!
 //! Deals come from the pool of verified deals, or are solved on request in a
@@ -40,7 +40,7 @@ use eframe::egui::{
 use solvable_klondike::cards;
 use solvable_klondike::deals::{new_random_seed, Deal};
 use solvable_klondike::difficulty::{level_blurb, level_name};
-use solvable_klondike::moves::{apply, auto_play, is_legal, replay, Move};
+use solvable_klondike::moves::{apply, auto_play, is_legal, legal_moves, replay, Move};
 use solvable_klondike::pool::{start_worker, Pool, PoolItem, WorkerHandle, POOL_TARGETS};
 use solvable_klondike::saved_game::{saved_game_path, SavedGame};
 use solvable_klondike::solver::{solve, SolveConfig, SolveResult};
@@ -1380,12 +1380,32 @@ fn draw_metrics(painter: &egui::Painter, rect: Rect, game: Option<&Game>, p: &Pa
     }
 }
 
+/// Legal moves that move a card, one for each destination. Drawing from the
+/// stock and turning the waste over are not counted.
+fn card_move_count(state: &State) -> usize {
+    legal_moves(state)
+        .iter()
+        .filter(|mv| !matches!(mv, Move::Draw | Move::Recycle))
+        .count()
+}
+
 fn format_time(seconds: u64) -> String {
     let minutes = seconds / 60;
     format!("{}:{:02}", minutes, seconds % 60)
 }
 
 fn button(ui: &mut Ui, text: &str, primary: bool, p: &Palette, height: f32) -> egui::Response {
+    button_sized(ui, text, primary, p, height, 12.5)
+}
+
+fn button_sized(
+    ui: &mut Ui,
+    text: &str,
+    primary: bool,
+    p: &Palette,
+    height: f32,
+    font_size: f32,
+) -> egui::Response {
     let (fill, fg, stroke) = if primary {
         (p.gold, Color32::from_rgb(0x1c, 0x24, 0x1f), p.gold)
     } else {
@@ -1398,7 +1418,7 @@ fn button(ui: &mut Ui, text: &str, primary: bool, p: &Palette, height: f32) -> e
     ui.add(
         egui::Button::new(
             RichText::new(text)
-                .font(theme::sans(12.5))
+                .font(theme::sans(font_size))
                 .color(fg)
                 .strong(),
         )
@@ -1431,12 +1451,11 @@ fn quiet_button(
     )
 }
 
-fn ghost_button(ui: &mut Ui, text: &str, p: &Palette, height: f32) -> egui::Response {
-    let _ = p;
+fn ghost_button(ui: &mut Ui, text: &str, height: f32, font_size: f32) -> egui::Response {
     ui.add(
         egui::Button::new(
             RichText::new(text)
-                .font(theme::sans(12.5))
+                .font(theme::sans(font_size))
                 .color(Color32::from_rgb(0xf3, 0xec, 0xdd)),
         )
         .fill(Color32::from_rgba_unmultiplied(255, 255, 255, 18))
@@ -1455,17 +1474,6 @@ fn paper_frame(p: &Palette) -> Frame {
         .stroke(Stroke::new(1.0_f32, p.line))
         .corner_radius(theme::RADIUS)
         .inner_margin(Margin::same(16))
-}
-
-fn section_head(ui: &mut Ui, title: &str, note: &str, p: &Palette) {
-    ui.horizontal(|ui| {
-        ui.label(theme::heading(title, 15.0, p.ink));
-        if !note.is_empty() {
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.label(theme::body(note, 10.5, p.muted));
-            });
-        }
-    });
 }
 
 fn progress_bar(ui: &mut Ui, width: f32, fraction: f32, p: &Palette, height: f32) {
@@ -1493,7 +1501,7 @@ fn progress_bar(ui: &mut Ui, width: f32, fraction: f32, p: &Palette, height: f32
 impl KlondikeApp {
     fn topbar(&mut self, ui: &mut Ui, p: &Palette) {
         ui.horizontal(|ui| {
-            let (mark, _) = ui.allocate_exact_size(Vec2::new(42.0, 42.0), Sense::hover());
+            let (mark, _) = ui.allocate_exact_size(Vec2::new(52.0, 52.0), Sense::hover());
             ui.painter().rect(
                 mark,
                 CornerRadius::same(12),
@@ -1505,16 +1513,16 @@ impl KlondikeApp {
                 mark.center(),
                 Align2::CENTER_CENTER,
                 "♠",
-                FontId::new(23.0, egui::FontFamily::Proportional),
+                FontId::new(29.0, egui::FontFamily::Proportional),
                 p.gold_soft,
             );
             ui.add_space(2.0);
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
-                ui.label(theme::heading("Solvable", 21.0, Color32::from_rgb(0xf5, 0xef, 0xe2)));
+                ui.label(theme::heading("Solvable", 26.0, Color32::from_rgb(0xf5, 0xef, 0xe2)));
                 ui.label(
                     RichText::new("Klondike")
-                        .font(theme::serif(18.0))
+                        .font(theme::serif(22.0))
                         .color(p.gold_soft)
                         .italics(),
                 );
@@ -1537,14 +1545,15 @@ impl KlondikeApp {
                 );
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if button(ui, "New deal", true, p, 32.0).clicked() {
+                ui.spacing_mut().button_padding.x = 14.0;
+                if button_sized(ui, "New deal", true, p, 40.0, 15.5).clicked() {
                     self.modal = Modal::NewDeal;
                     self.new_deal_error = None;
                 }
-                if ghost_button(ui, "Settings", p, 30.0).clicked() {
+                if ghost_button(ui, "Settings", 40.0, 15.5).clicked() {
                     self.modal = Modal::Settings;
                 }
-                if ghost_button(ui, "Statistics", p, 30.0).clicked() {
+                if ghost_button(ui, "Statistics", 40.0, 15.5).clicked() {
                     self.modal = Modal::Stats;
                 }
             });
@@ -1554,7 +1563,9 @@ impl KlondikeApp {
     fn left_column(&mut self, ui: &mut Ui, p: &Palette) {
         let width = ui.available_width();
         let screen_h = ui.ctx().screen_rect().height();
-        let board_h = (screen_h - 150.0).clamp(540.0, 760.0);
+        // Leave room for the controls card, which takes two lines when narrow.
+        let below = if width < 1130.0 { 214.0 } else { 178.0 };
+        let board_h = (screen_h - below).clamp(540.0, 760.0);
         self.board(ui, width, board_h, p);
         ui.add_space(14.0);
         self.memo(ui, p);
@@ -1806,9 +1817,10 @@ impl KlondikeApp {
 
     fn memo(&mut self, ui: &mut Ui, p: &Palette) {
         paper_frame(p).show(ui, |ui| {
-            section_head(ui, "Controls", "", p);
+            ui.label(theme::heading("Controls", 19.0, p.ink));
             ui.add_space(6.0);
             ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().button_padding = Vec2::new(9.0, 4.0);
                 for (key, text) in [
                     ("Click", "select a card, click again to move"),
                     ("Double-click", "send to the foundation"),
@@ -1817,18 +1829,21 @@ impl KlondikeApp {
                     ("Ctrl+Y", "redo"),
                     ("N", "new deal"),
                 ] {
-                    Frame::new()
+                    // A button that ignores clicks: unlike a frame, it moves whole
+                    // to the next line when the window is narrow.
+                    ui.add(
+                        egui::Button::new(
+                            RichText::new(format!("{}  {}", key, text))
+                                .font(theme::sans(14.0))
+                                .color(p.ink),
+                        )
+                        .wrap_mode(egui::TextWrapMode::Extend)
+                        .sense(Sense::hover())
                         .fill(p.paper2)
-                        .stroke(Stroke::new(1.0_f32, p.line))
+                        .stroke(Stroke::new(1.0_f32, p.line_strong))
                         .corner_radius(5)
-                        .inner_margin(Margin::symmetric(6, 2))
-                        .show(ui, |ui| {
-                            ui.label(
-                                RichText::new(format!("{}  {}", key, text))
-                                    .font(theme::sans(10.5))
-                                    .color(p.muted),
-                            );
-                        });
+                        .min_size(Vec2::new(0.0, 28.0)),
+                    );
                 }
             });
         });
@@ -1849,6 +1864,45 @@ impl KlondikeApp {
             return;
         }
         self.deal_summary(ui, p);
+        ui.add_space(6.0);
+        self.valid_moves_panel(ui, p);
+    }
+
+    /// How many cards can legally move right now, with the stock apart: turning
+    /// it over is nearly always possible and would hide that nothing else is.
+    fn valid_moves_panel(&self, ui: &mut Ui, p: &Palette) {
+        let Some(game) = &self.game else {
+            return;
+        };
+        let count = card_move_count(&game.state);
+        let note = if game.won {
+            "The game is won."
+        } else if !game.state.stock.is_empty() {
+            "You can also draw from the stock."
+        } else if !game.state.waste.is_empty() {
+            "You can also turn the waste back over."
+        } else if count == 0 {
+            "No moves left. Undo or restart."
+        } else {
+            "The stock and the waste are empty."
+        };
+        paper_frame(p).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(theme::small_caps("Valid moves", 11.0, p.muted));
+            ui.horizontal(|ui| {
+                ui.label(theme::heading(count.to_string(), 40.0, p.ink));
+                ui.label(theme::body(
+                    if count == 1 {
+                        "card move available"
+                    } else {
+                        "card moves available"
+                    },
+                    15.0,
+                    p.ink,
+                ));
+            });
+            ui.label(theme::body(note, 13.0, p.muted));
+        });
     }
 
     fn deal_summary(&mut self, ui: &mut Ui, p: &Palette) {
@@ -1974,11 +2028,11 @@ fn chip(ui: &mut Ui, text: &str, fg: Color32, bg: Color32, line: Color32, _p: &P
         .fill(bg)
         .stroke(Stroke::new(1.0_f32, line))
         .corner_radius(20)
-        .inner_margin(Margin::symmetric(12, 5))
+        .inner_margin(Margin::symmetric(14, 7))
         .show(ui, |ui| {
             ui.label(
                 RichText::new(text)
-                    .font(theme::sans(12.0))
+                    .font(theme::sans(15.0))
                     .color(fg)
                     .strong(),
             );
@@ -3303,6 +3357,18 @@ mod board_tests {
         assert!(game.won);
         assert!(!retire_won_deal(&mut pool, &game));
         assert!(pool.won.is_empty());
+    }
+
+    #[test]
+    fn valid_moves_count_cards_but_not_the_stock() {
+        // The 6 goes onto the black 7, and the 7 onto the red 8.
+        let mut state = state_with(&[&[card(6, HEARTS)], &[card(7, CLUBS)], &[card(8, DIAMONDS)]]);
+        assert_eq!(card_move_count(&state), 2);
+        state.stock = vec![card(12, CLUBS)];
+        assert_eq!(card_move_count(&state), 2);
+        // Once drawn, the Queen has nowhere to go.
+        let drawn = apply(&state, &Move::Draw).unwrap();
+        assert_eq!(card_move_count(&drawn), 2);
     }
 
     #[test]
