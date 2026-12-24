@@ -30,6 +30,8 @@ presented as playable.
 
 ## Features
 
+- A Tutorial, opened from the top bar, with pictures and examples. Part 1
+  explains how to play Klondike, part 2 how to use the program.
 - Klondike draw-one and draw-three, unlimited passes through the stock.
 - Click-click and drag-and-drop play, double-click to send a card to its
   foundation, safe auto-play for Aces, 2s and cards that cannot block a run.

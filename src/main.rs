@@ -4,7 +4,8 @@
 //! (moves, undo and redo, restart, win detection), the board layout, painting
 //! and input, the sidebar with the deal summary, the valid moves (a click on
 //! their panel shows them on the board) and the deal status,
-//! and the New deal, Statistics, Settings, Restart and Reset confirmation and Win dialogs. The rules, solver,
+//! and the New deal, Statistics, Settings, Restart and Reset confirmation and Win dialogs.
+//! The Tutorial dialog is in `tutorial.rs`. The rules, solver,
 //! deal pool, statistics and theme live in the library modules.
 //!
 //! Deals come from the pool of verified deals, or are solved on request in a
@@ -31,6 +32,8 @@
 
 // Release builds run without a console window; debug builds keep it for messages.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod tutorial;
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -127,6 +130,7 @@ enum Modal {
     NewDeal,
     Stats,
     Settings,
+    Tutorial,
     ConfirmRestart,
     ConfirmReset(ResetKind),
     Win,
@@ -475,6 +479,7 @@ struct KlondikeApp {
     /// position hides them.
     moves_shown_for: Option<State>,
     outlook: OutlookWatch,
+    tutorial: tutorial::Place,
 }
 
 impl KlondikeApp {
@@ -514,6 +519,7 @@ impl KlondikeApp {
             drag_pos: None,
             moves_shown_for: None,
             outlook: OutlookWatch::default(),
+            tutorial: tutorial::Place::default(),
         };
         if let Some(saved) = SavedGame::load(&saved_game_path()) {
             app.game = Some(Game::from_saved(saved));
@@ -1550,6 +1556,24 @@ fn move_rects(layout: &BoardLayout, state: &State, mv: &Move) -> Option<(Rect, R
     }
 }
 
+/// A gold arrow with a dark edge, readable on the cards and on the felt.
+fn paint_arrow(painter: &egui::Painter, start: Pos2, end: Pos2, p: &Palette) {
+    let dark = Color32::from_rgb(0x1c, 0x24, 0x1f);
+    let direction = (end - start).normalized();
+    let side = direction.rot90();
+    let neck = end - direction * 15.0;
+    for (width, head, color) in [(8.0_f32, 12.0_f32, dark), (4.0, 9.0, p.gold)] {
+        painter.line_segment([start, neck], Stroke::new(width, color));
+        let tip = end + direction * (head - 9.0);
+        let back = neck - direction * (head - 9.0);
+        painter.add(egui::Shape::convex_polygon(
+            vec![tip, back + side * head, back - side * head],
+            color,
+            Stroke::NONE,
+        ));
+    }
+}
+
 /// Draw every valid card move as a numbered arrow; the numbers are those of the
 /// list in the sidebar.
 fn paint_moves(painter: &egui::Painter, layout: &BoardLayout, state: &State, p: &Palette) {
@@ -1574,19 +1598,7 @@ fn paint_moves(painter: &egui::Painter, layout: &BoardLayout, state: &State, p: 
         arrows.push((start, to.center()));
     }
     for &(start, end) in &arrows {
-        let direction = (end - start).normalized();
-        let side = direction.rot90();
-        let neck = end - direction * 15.0;
-        for (width, head, color) in [(8.0_f32, 12.0_f32, dark), (4.0, 9.0, p.gold)] {
-            painter.line_segment([start, neck], Stroke::new(width, color));
-            let tip = end + direction * (head - 9.0);
-            let back = neck - direction * (head - 9.0);
-            painter.add(egui::Shape::convex_polygon(
-                vec![tip, back + side * head, back - side * head],
-                color,
-                Stroke::NONE,
-            ));
-        }
+        paint_arrow(painter, start, end, p);
     }
     // The numbers go last, so that no arrow covers them. They sit at the start
     // of the arrow, one after the other when a card has several destinations.
@@ -1771,6 +1783,9 @@ impl KlondikeApp {
                 }
                 if ghost_button(ui, "Statistics", 40.0, 15.5).clicked() {
                     self.modal = Modal::Stats;
+                }
+                if ghost_button(ui, "Tutorial", 40.0, 15.5).clicked() {
+                    self.modal = Modal::Tutorial;
                 }
             });
         });
@@ -2596,6 +2611,7 @@ impl KlondikeApp {
             Modal::NewDeal => self.modal_new_deal(ctx, p),
             Modal::Stats => self.modal_stats(ctx, p),
             Modal::Settings => self.modal_settings(ctx, p),
+            Modal::Tutorial => self.modal_tutorial(ctx, p),
             Modal::ConfirmRestart => self.modal_confirm_restart(ctx, p),
             Modal::ConfirmReset(kind) => self.modal_confirm_reset(ctx, p, kind),
             Modal::Win => self.modal_win(ctx, p),

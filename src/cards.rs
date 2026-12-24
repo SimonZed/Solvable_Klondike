@@ -23,7 +23,7 @@ pub const RANKS: [&str; 13] = [
 ];
 
 #[inline]
-pub fn card(rank: u8, suit: u8) -> Card {
+pub const fn card(rank: u8, suit: u8) -> Card {
     (rank - 1) * 4 + suit
 }
 
