@@ -2,8 +2,8 @@
 //!
 //! This file is the desktop application: the window, the game in progress
 //! (moves, undo and redo, restart, win detection), the board layout, painting
-//! and input, the sidebar with the deal summary and the valid moves (a click
-//! on their panel shows them on the board),
+//! and input, the sidebar with the deal summary, the valid moves (a click on
+//! their panel shows them on the board) and the deal status,
 //! and the New deal, Statistics, Settings, Restart and Reset confirmation and Win dialogs. The rules, solver,
 //! deal pool, statistics and theme live in the library modules.
 //!
@@ -14,12 +14,16 @@
 //! still be played again by entering its number. The Settings dialog shows how
 //! full the pool is; its options scroll when the window is too short.
 //!
+//! The deal status tells whether the position on the board can still be won. A
+//! background thread works it out after each change, and stops when the position
+//! changes again. The status under the board only says "In play" or "Won".
+//!
 //! The game in progress is saved after every move and on closing, with its undo
 //! history and playing time, and resumes at the next launch. A won game is not:
 //! the next launch starts a new deal.
 //!
 //! Settings has two separate resets, each with its own confirmation. "Reset
-//! preferences" restores the default theme, auto-play, card animation, Valid moves, draw
+//! preferences" restores the default theme, auto-play, card animation, both sidebar panels, draw
 //! mode and level, and touches nothing else. "Reset all progress" erases the won
 //! deals, statistics and recent games, puts the pool back to the starter deals,
 //! drops the game in progress without recording it and starts a new deal; it
@@ -28,6 +32,8 @@
 // Release builds run without a console window; debug builds keep it for messages.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -44,6 +50,7 @@ use solvable_klondike::difficulty::{level_blurb, level_name};
 use solvable_klondike::moves::{
     apply, auto_play, describe_move, is_legal, legal_moves, replay, Move,
 };
+use solvable_klondike::outlook::{analyse, rewound, Outlook, MAX_POSITIONS};
 use solvable_klondike::pool::{start_worker, Pool, PoolItem, WorkerHandle, POOL_TARGETS};
 use solvable_klondike::saved_game::{saved_game_path, SavedGame};
 use solvable_klondike::solver::{solve, SolveConfig, SolveResult};
@@ -145,12 +152,6 @@ struct HistoryEntry {
     after: State,
 }
 
-#[derive(Clone)]
-struct CheckState {
-    text: String,
-    ok: bool,
-}
-
 struct Game {
     state: State,
     initial: State,
@@ -173,7 +174,6 @@ struct Game {
     /// The player did something in this deal; leaving it then counts as a loss.
     touched: bool,
     walkthrough_used: bool,
-    check: CheckState,
 }
 
 impl Game {
@@ -201,10 +201,6 @@ impl Game {
             recorded: false,
             touched: false,
             walkthrough_used: false,
-            check: CheckState {
-                text: "Winnable".into(),
-                ok: true,
-            },
         })
     }
 
@@ -247,11 +243,6 @@ impl Game {
             .collect();
         let mut redo = history.split_off(saved.current);
         redo.reverse();
-        let text = if history.is_empty() && redo.is_empty() {
-            "Winnable"
-        } else {
-            "In play"
-        };
         Game {
             state: saved.positions[saved.current].clone(),
             initial: saved.positions[0].clone(),
@@ -271,10 +262,6 @@ impl Game {
             recorded: saved.recorded,
             touched: saved.touched,
             walkthrough_used: saved.walkthrough_used,
-            check: CheckState {
-                text: text.into(),
-                ok: true,
-            },
         }
     }
 
@@ -307,17 +294,9 @@ impl Game {
             after: self.state.clone(),
         });
         self.redo.clear();
-        self.check = CheckState {
-            text: "In play".into(),
-            ok: true,
-        };
         if self.state.is_won() {
             self.won = true;
             self.ended = Some(self.elapsed());
-            self.check = CheckState {
-                text: "Won".into(),
-                ok: true,
-            };
         }
         true
     }
@@ -330,10 +309,6 @@ impl Game {
         self.redo.push(entry);
         self.ended = None;
         self.won = false;
-        self.check = CheckState {
-            text: "In play".into(),
-            ok: true,
-        };
         self.selected = None;
         true
     }
@@ -345,10 +320,6 @@ impl Game {
         self.state = entry.after.clone();
         self.history.push(entry);
         self.selected = None;
-        self.check = CheckState {
-            text: "In play".into(),
-            ok: true,
-        };
         if self.state.is_won() {
             self.won = true;
             self.ended = Some(self.elapsed());
@@ -366,10 +337,6 @@ impl Game {
         self.ended = None;
         self.won = false;
         self.walkthrough_used = false;
-        self.check = CheckState {
-            text: "Winnable".into(),
-            ok: true,
-        };
     }
 }
 
@@ -391,6 +358,86 @@ struct DealOutcome {
 
 struct SolveJob {
     rx: Receiver<(State, SolveResult)>,
+}
+
+/// Whether the positions of the current deal can still be won. Each answer comes
+/// from a background search, or from what is known of the positions before and
+/// after it, and is kept for the next undo, redo or restart.
+#[derive(Default)]
+struct OutlookWatch {
+    known: HashMap<State, Outlook>,
+    job: Option<OutlookJob>,
+}
+
+struct OutlookJob {
+    state: State,
+    rx: Receiver<Outlook>,
+    cancel: Arc<AtomicBool>,
+}
+
+impl Drop for OutlookJob {
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::Relaxed);
+    }
+}
+
+impl OutlookWatch {
+    /// The answer for the position on the board, or `None` while it is being
+    /// worked out; `ctx` is then repainted when the answer is ready.
+    fn answer(&mut self, game: &Game, ctx: &egui::Context) -> Option<Outlook> {
+        let state = rewound(&game.state);
+        let mut answer = self.known.get(&state).copied();
+        if matches!(answer, None | Some(Outlook::Uncertain)) {
+            answer = self.deduce(game).or(answer);
+        }
+        if answer.is_none() {
+            answer = self.search(&state, ctx);
+        }
+        if let Some(outlook) = answer {
+            self.job = None;
+            self.known.insert(state, outlook);
+        }
+        answer
+    }
+
+    /// Every deal is solved before it is offered, nothing leads out of a blocked
+    /// position, and a position that leads to a winnable one is winnable.
+    fn deduce(&self, game: &Game) -> Option<Outlook> {
+        let is = |state: &State, outlook| self.known.get(&rewound(state)) == Some(&outlook);
+        if game.state == game.initial
+            || game.redo.iter().any(|entry| is(&entry.after, Outlook::Winnable))
+        {
+            Some(Outlook::Winnable)
+        } else if game.history.iter().any(|entry| is(&entry.before, Outlook::Blocked)) {
+            Some(Outlook::Blocked)
+        } else {
+            None
+        }
+    }
+
+    fn search(&mut self, state: &State, ctx: &egui::Context) -> Option<Outlook> {
+        if let Some(job) = self.job.as_ref().filter(|job| job.state == *state) {
+            return match job.rx.try_recv() {
+                Ok(outlook) => Some(outlook),
+                Err(TryRecvError::Empty) => None,
+                Err(TryRecvError::Disconnected) => Some(Outlook::Uncertain),
+            };
+        }
+        let (tx, rx) = mpsc::channel();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (position, stop, ctx) = (state.clone(), cancel.clone(), ctx.clone());
+        thread::spawn(move || {
+            if let Some(outlook) = analyse(&position, MAX_POSITIONS, &stop) {
+                let _ = tx.send(outlook);
+                ctx.request_repaint();
+            }
+        });
+        // Most answers take a few milliseconds: waiting for them avoids a flash
+        // of "Checking" at each move.
+        let quick = rx.recv_timeout(Duration::from_millis(12)).ok();
+        self.job = Some(OutlookJob { state: state.clone(), rx, cancel });
+        quick
+    }
 }
 
 #[derive(Clone)]
@@ -427,6 +474,7 @@ struct KlondikeApp {
     /// The position whose valid moves are shown on the board. Any other
     /// position hides them.
     moves_shown_for: Option<State>,
+    outlook: OutlookWatch,
 }
 
 impl KlondikeApp {
@@ -465,6 +513,7 @@ impl KlondikeApp {
             toasts: Vec::new(),
             drag_pos: None,
             moves_shown_for: None,
+            outlook: OutlookWatch::default(),
         };
         if let Some(saved) = SavedGame::load(&saved_game_path()) {
             app.game = Some(Game::from_saved(saved));
@@ -586,6 +635,7 @@ impl KlondikeApp {
         let level = game.level;
         let label = game.label.clone();
         self.game = Some(game);
+        self.outlook = OutlookWatch::default();
         self.save_game();
         self.modal = Modal::None;
         self.new_deal_error = None;
@@ -1388,11 +1438,7 @@ fn draw_metrics(painter: &egui::Painter, rect: Rect, game: Option<&Game>, p: &Pa
     let items = [
         ("MOVES", game.history.len().to_string(), p.gold_soft),
         ("TIME", format_time(game.elapsed()), p.gold_soft),
-        (
-            "STATUS",
-            game.check.text.clone(),
-            if game.check.ok { p.green } else { p.amber },
-        ),
+        ("STATUS", if game.won { "Won" } else { "In play" }.to_string(), p.green),
     ];
     let width = rect.width() / items.len() as f32;
     for (index, (label, value, color)) in items.iter().enumerate() {
@@ -1412,6 +1458,18 @@ fn draw_metrics(painter: &egui::Painter, rect: Rect, game: Option<&Game>, p: &Pa
             *color,
         );
     }
+}
+
+/// The title of a sidebar panel. Returns the place kept for its switch.
+fn panel_header(ui: &mut Ui, title: &str, p: &Palette) -> Rect {
+    ui.horizontal(|ui| {
+        ui.label(theme::small_caps(title, 11.0, p.muted));
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.allocate_exact_size(Vec2::new(74.0, 24.0), Sense::hover()).0
+        })
+        .inner
+    })
+    .inner
 }
 
 /// A switch with its state written beside it. Returns whether it was clicked.
@@ -2029,6 +2087,53 @@ impl KlondikeApp {
         self.deal_summary(ui, p);
         ui.add_space(6.0);
         self.valid_moves_panel(ui, p);
+        ui.add_space(6.0);
+        self.deal_status_panel(ui, p);
+    }
+
+    /// Whether the deal can still be won from the position on the board. The
+    /// switch hides the answer and stops the search for it.
+    fn deal_status_panel(&mut self, ui: &mut Ui, p: &Palette) {
+        let Some(game) = &self.game else {
+            return;
+        };
+        let on = self.profile.settings.deal_status;
+        let (title, note, color) = if !on {
+            self.outlook.job = None;
+            ("", "", p.ink)
+        } else if game.won {
+            self.outlook.job = None;
+            ("Won", "The game is won.", p.green)
+        } else {
+            match self.outlook.answer(game, ui.ctx()) {
+                Some(Outlook::Winnable) => {
+                    ("Winnable", "This deal can still be won from here.", p.green)
+                }
+                Some(Outlook::Blocked) => {
+                    ("Blocked", "No way to win is left. Undo or restart.", p.red)
+                }
+                Some(Outlook::Uncertain) => (
+                    "Uncertain",
+                    "No way to win was found, but there may still be one.",
+                    p.amber,
+                ),
+                None => ("Checking…", "Looking for a way to win from here.", p.muted),
+            }
+        };
+        let panel = paper_frame(p).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            let switch_rect = panel_header(ui, "Deal status", p);
+            if on {
+                ui.label(theme::heading(title, 26.0, color));
+                ui.label(theme::body(note, 13.0, p.muted));
+            }
+            switch_rect
+        });
+        if on_off_switch(ui, panel.inner, Id::new("deal_status_switch"), on, "Deal status", p) {
+            self.profile.settings.deal_status = !on;
+            self.profile.save();
+            ui.ctx().request_repaint();
+        }
     }
 
     /// How many cards can legally move right now, with the stock apart: turning
@@ -2058,15 +2163,7 @@ impl KlondikeApp {
         };
         let panel = paper_frame(p).show(ui, |ui| {
             ui.set_width(ui.available_width());
-            let switch_rect = ui
-                .horizontal(|ui| {
-                    ui.label(theme::small_caps("Valid moves", 11.0, p.muted));
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.allocate_exact_size(Vec2::new(74.0, 24.0), Sense::hover()).0
-                    })
-                    .inner
-                })
-                .inner;
+            let switch_rect = panel_header(ui, "Valid moves", p);
             if !on {
                 return switch_rect;
             }
@@ -3071,7 +3168,7 @@ impl KlondikeApp {
                 [
                     (
                         "Back to defaults",
-                        "Theme, auto-play, card animation, Valid moves panel, default draw mode and level.",
+                        "Theme, auto-play, card animation, Valid moves and Deal status panels, default draw mode and level.",
                     ),
                     (
                         "Kept",
@@ -3462,6 +3559,46 @@ mod board_tests {
         assert!(!game.won);
         assert!(game.redo());
         assert!(game.won && game.ended.is_some());
+    }
+
+    fn wait_for_outlook(watch: &mut OutlookWatch, game: &Game) -> Outlook {
+        let ctx = egui::Context::default();
+        for _ in 0..3000 {
+            if let Some(outlook) = watch.answer(game, &ctx) {
+                return outlook;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        panic!("the search never answered");
+    }
+
+    #[test]
+    fn the_outlook_follows_the_game_and_its_undo_history() {
+        let item = deal_one_item();
+        let mut game = Game::new(&item, item.state().unwrap()).unwrap();
+        let mut watch = OutlookWatch::default();
+        assert_eq!(wait_for_outlook(&mut watch, &game), Outlook::Winnable);
+        for mv in item.moves().unwrap() {
+            assert!(game.play(mv, false));
+            assert_eq!(wait_for_outlook(&mut watch, &game), Outlook::Winnable);
+            // Stop after a move that is more than a turn of the stock.
+            if game.history.len() >= 20 && !matches!(mv, Move::Draw | Move::Recycle) {
+                break;
+            }
+        }
+        // What is known of one position settles those before and after it.
+        let ctx = egui::Context::default();
+        watch.known.clear();
+        watch.known.insert(rewound(&game.state), Outlook::Winnable);
+        assert!(game.undo());
+        assert_eq!(watch.answer(&game, &ctx), Some(Outlook::Winnable));
+        assert!(watch.job.is_none());
+        watch.known.insert(rewound(&game.state), Outlook::Blocked);
+        watch.known.remove(&rewound(&game.redo[0].after));
+        assert!(game.redo());
+        assert_eq!(watch.answer(&game, &ctx), Some(Outlook::Blocked));
+        game.restart();
+        assert_eq!(watch.answer(&game, &ctx), Some(Outlook::Winnable));
     }
 
     /// The same trip as closing and reopening the application.

@@ -4,6 +4,7 @@ pub mod cards;
 pub mod deals;
 pub mod difficulty;
 pub mod moves;
+pub mod outlook;
 pub mod pool;
 pub mod saved_game;
 pub mod solver;

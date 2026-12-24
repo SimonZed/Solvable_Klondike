@@ -39,8 +39,10 @@ presented as playable.
 - The game in progress is saved as you play. Close the application and it
   resumes at the same place next time, with its undo history and playing time.
   After a win, the next launch starts a new deal.
-- Unlimited undo and redo, restart, with a status line that reports whether the
-  position is winnable or has been won.
+- Unlimited undo and redo, and restart.
+- A Deal status panel that says whether the deal can still be won from the
+  position on the board. "Blocked" is always a proof; when the search ends
+  without an answer, the panel says "Uncertain".
 - Statistics dashboard: games, win rate, average time, per-level record and
   recent games.
 - Light felt and dark felt themes, adjustable auto-play.
@@ -98,6 +100,7 @@ On Linux or macOS the same files live under
 | Click the stock | Draw, or turn the waste back over when the stock is empty |
 | Click the Valid moves panel | Show or hide the possible moves on the board |
 | On/Off switch in the Valid moves panel | Turn that help on or off; the choice is kept |
+| On/Off switch in the Deal status panel | Show or hide whether the deal can still be won; the choice is kept |
 | `Ctrl+Z` | Undo |
 | `Ctrl+Y` / `Ctrl+Shift+Z` | Redo |
 | `N` | New deal |
@@ -108,10 +111,13 @@ On Linux or macOS the same files live under
 ```powershell
 cargo test --release
 cargo run --release --example bench_solver -- 1 1 50
+cargo run --release --example bench_outlook -- 1 1 30
 cargo run --release --example gen_starter
 ```
 
 `bench_solver` measures the solver on a range of numbered deals.
+`bench_outlook` measures the Deal status analysis on the positions of random
+games.
 `gen_starter` regenerates the embedded starter pack; it writes
 `src/starter_deals.json`, and every generated solution is replay-checked
 before it is kept.

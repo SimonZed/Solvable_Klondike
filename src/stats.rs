@@ -25,6 +25,9 @@ pub struct Settings {
     /// Show the number of valid moves beside the board.
     #[serde(default = "yes")]
     pub valid_moves: bool,
+    /// Say beside the board whether the deal can still be won.
+    #[serde(default = "yes")]
+    pub deal_status: bool,
     #[serde(default = "one")]
     pub draw: u8,
     #[serde(default = "one")]
@@ -45,6 +48,7 @@ impl Default for Settings {
             safe_autoplay: true,
             animations: true,
             valid_moves: true,
+            deal_status: true,
             draw: 1,
             level: 1,
         }
@@ -188,13 +192,14 @@ mod tests {
     }
 
     #[test]
-    fn the_valid_moves_choice_is_kept_and_starts_on() {
-        // A profile saved before the switch existed.
+    fn the_panel_choices_are_kept_and_start_on() {
+        // A profile saved before the switches existed.
         let old: Settings = serde_json::from_str(r#"{"dark":true,"draw":3}"#).unwrap();
-        assert!(old.valid_moves);
-        let off = Settings { valid_moves: false, ..old };
+        assert!(old.valid_moves && old.deal_status);
+        let off = Settings { valid_moves: false, deal_status: false, ..old };
         let text = serde_json::to_string(&off).unwrap();
-        assert!(!serde_json::from_str::<Settings>(&text).unwrap().valid_moves);
+        let kept: Settings = serde_json::from_str(&text).unwrap();
+        assert!(!kept.valid_moves && !kept.deal_status);
     }
 
     fn used_profile() -> Profile {
@@ -204,6 +209,7 @@ mod tests {
                 safe_autoplay: false,
                 animations: false,
                 valid_moves: false,
+                deal_status: false,
                 draw: 3,
                 level: 4,
             },
@@ -228,7 +234,8 @@ mod tests {
         profile.reset_settings();
 
         let settings = &profile.settings;
-        assert!(!settings.dark && settings.safe_autoplay && settings.animations && settings.valid_moves);
+        assert!(!settings.dark && settings.safe_autoplay && settings.animations);
+        assert!(settings.valid_moves && settings.deal_status);
         assert_eq!((settings.draw, settings.level), (1, 1));
         assert_eq!((profile.games, profile.wins, profile.total_seconds), (7, 3, 600));
         assert_eq!(profile.wins_by_level, [1, 0, 2, 0, 0]);
