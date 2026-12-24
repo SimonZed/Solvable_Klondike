@@ -19,7 +19,7 @@
 //! the next launch starts a new deal.
 //!
 //! Settings has two separate resets, each with its own confirmation. "Reset
-//! preferences" restores the default theme, auto-play, card animation, draw
+//! preferences" restores the default theme, auto-play, card animation, Valid moves, draw
 //! mode and level, and touches nothing else. "Reset all progress" erases the won
 //! deals, statistics and recent games, puts the pool back to the starter deals,
 //! drops the game in progress without recording it and starts a new deal; it
@@ -3071,7 +3071,7 @@ impl KlondikeApp {
                 [
                     (
                         "Back to defaults",
-                        "Theme, auto-play, card animation, default draw mode and level.",
+                        "Theme, auto-play, card animation, Valid moves panel, default draw mode and level.",
                     ),
                     (
                         "Kept",

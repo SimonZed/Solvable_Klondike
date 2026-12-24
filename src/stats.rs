@@ -228,7 +228,7 @@ mod tests {
         profile.reset_settings();
 
         let settings = &profile.settings;
-        assert!(!settings.dark && settings.safe_autoplay && settings.animations);
+        assert!(!settings.dark && settings.safe_autoplay && settings.animations && settings.valid_moves);
         assert_eq!((settings.draw, settings.level), (1, 1));
         assert_eq!((profile.games, profile.wins, profile.total_seconds), (7, 3, 600));
         assert_eq!(profile.wins_by_level, [1, 0, 2, 0, 0]);
