@@ -96,6 +96,7 @@ On Linux or macOS the same files live under
 | Click or drag a foundation card | Bring it back down onto a column |
 | Drag a run or the waste card | Drop it on a column or a foundation |
 | Click the stock | Draw, or turn the waste back over when the stock is empty |
+| Click the Valid moves panel | Show or hide the possible moves on the board |
 | `Ctrl+Z` | Undo |
 | `Ctrl+Y` / `Ctrl+Shift+Z` | Redo |
 | `N` | New deal |

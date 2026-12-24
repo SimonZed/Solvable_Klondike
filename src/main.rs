@@ -2,7 +2,8 @@
 //!
 //! This file is the desktop application: the window, the game in progress
 //! (moves, undo and redo, restart, win detection), the board layout, painting
-//! and input, the sidebar with the deal summary and the number of valid moves,
+//! and input, the sidebar with the deal summary and the valid moves (a click
+//! on their panel shows them on the board),
 //! and the New deal, Statistics, Settings, Restart and Reset confirmation and Win dialogs. The rules, solver,
 //! deal pool, statistics and theme live in the library modules.
 //!
@@ -40,7 +41,9 @@ use eframe::egui::{
 use solvable_klondike::cards;
 use solvable_klondike::deals::{new_random_seed, Deal};
 use solvable_klondike::difficulty::{level_blurb, level_name};
-use solvable_klondike::moves::{apply, auto_play, is_legal, legal_moves, replay, Move};
+use solvable_klondike::moves::{
+    apply, auto_play, describe_move, is_legal, legal_moves, replay, Move,
+};
 use solvable_klondike::pool::{start_worker, Pool, PoolItem, WorkerHandle, POOL_TARGETS};
 use solvable_klondike::saved_game::{saved_game_path, SavedGame};
 use solvable_klondike::solver::{solve, SolveConfig, SolveResult};
@@ -421,6 +424,9 @@ struct KlondikeApp {
     toasts: Vec<Toast>,
     last_dark: bool,
     drag_pos: Option<Pos2>,
+    /// The position whose valid moves are shown on the board. Any other
+    /// position hides them.
+    moves_shown_for: Option<State>,
 }
 
 impl KlondikeApp {
@@ -458,6 +464,7 @@ impl KlondikeApp {
             pool_cursor: (new_random_seed() >> 32) as usize,
             toasts: Vec::new(),
             drag_pos: None,
+            moves_shown_for: None,
         };
         if let Some(saved) = SavedGame::load(&saved_game_path()) {
             app.game = Some(Game::from_saved(saved));
@@ -1381,12 +1388,94 @@ fn draw_metrics(painter: &egui::Painter, rect: Rect, game: Option<&Game>, p: &Pa
 }
 
 /// Legal moves that move a card, one for each destination. Drawing from the
-/// stock and turning the waste over are not counted.
-fn card_move_count(state: &State) -> usize {
+/// stock and turning the waste over are left out.
+fn card_moves(state: &State) -> Vec<Move> {
     legal_moves(state)
-        .iter()
+        .into_iter()
         .filter(|mv| !matches!(mv, Move::Draw | Move::Recycle))
-        .count()
+        .collect()
+}
+
+/// The cards a move picks up and the place they land on. `None` for a stock
+/// action, or for a card the layout does not know.
+fn move_rects(layout: &BoardLayout, state: &State, mv: &Move) -> Option<(Rect, Rect)> {
+    let landing = |column: usize| {
+        let geom = layout.columns.get(column)?;
+        Some(geom.cards.last().copied().unwrap_or(geom.empty))
+    };
+    let run = |column: usize, count: usize| {
+        let cards = &layout.columns.get(column)?.cards;
+        let first = cards.get(cards.len().checked_sub(count)?)?;
+        Some(first.union(*cards.last()?))
+    };
+    let foundation = |card: Option<u8>| {
+        layout.foundations.get(cards::suit(card?) as usize).copied()
+    };
+    match *mv {
+        Move::Draw | Move::Recycle => None,
+        Move::WasteToFoundation => Some((layout.waste, foundation(state.waste_top())?)),
+        Move::WasteToColumn(dest) => Some((layout.waste, landing(dest)?)),
+        Move::ColumnToFoundation(src) => Some((run(src, 1)?, foundation(state.top(src))?)),
+        Move::ColumnToColumn { src, count, dest } => Some((run(src, count)?, landing(dest)?)),
+        Move::FoundationToColumn { suit, dest } => {
+            Some((*layout.foundations.get(suit)?, landing(dest)?))
+        }
+    }
+}
+
+/// Draw every valid card move as a numbered arrow; the numbers are those of the
+/// list in the sidebar.
+fn paint_moves(painter: &egui::Painter, layout: &BoardLayout, state: &State, p: &Palette) {
+    let dark = Color32::from_rgb(0x1c, 0x24, 0x1f);
+    let mut arrows = Vec::new();
+    for mv in card_moves(state) {
+        let Some((from, to)) = move_rects(layout, state, &mv) else {
+            continue;
+        };
+        for rect in [from, to] {
+            painter.rect_stroke(
+                rect,
+                CornerRadius::same(7),
+                Stroke::new(3.0_f32, p.gold),
+                StrokeKind::Outside,
+            );
+        }
+        // From the first card picked up: in a run, only its top edge shows.
+        let is_run = from.height() > layout.card_h + 1.0;
+        let down = if is_run { 9.0 } else { layout.card_h * 0.5 };
+        let start = Pos2::new(from.center().x, from.top() + down);
+        arrows.push((start, to.center()));
+    }
+    for &(start, end) in &arrows {
+        let direction = (end - start).normalized();
+        let side = direction.rot90();
+        let neck = end - direction * 15.0;
+        for (width, head, color) in [(8.0_f32, 12.0_f32, dark), (4.0, 9.0, p.gold)] {
+            painter.line_segment([start, neck], Stroke::new(width, color));
+            let tip = end + direction * (head - 9.0);
+            let back = neck - direction * (head - 9.0);
+            painter.add(egui::Shape::convex_polygon(
+                vec![tip, back + side * head, back - side * head],
+                color,
+                Stroke::NONE,
+            ));
+        }
+    }
+    // The numbers go last, so that no arrow covers them. They sit at the start
+    // of the arrow, one after the other when a card has several destinations.
+    for (index, &(start, end)) in arrows.iter().enumerate() {
+        let earlier = arrows[..index].iter().filter(|(other, _)| *other == start).count();
+        let along = (0.28 + 0.2 * earlier as f32).min(0.7);
+        let at = start + (end - start) * along;
+        painter.circle(at, 12.0, p.gold, Stroke::new(2.0_f32, dark));
+        painter.text(
+            at,
+            Align2::CENTER_CENTER,
+            (index + 1).to_string(),
+            theme::sans(14.0),
+            dark,
+        );
+    }
 }
 
 fn format_time(seconds: u64) -> String {
@@ -1674,6 +1763,11 @@ impl KlondikeApp {
                     hover,
                     ghost,
                 );
+                if self.moves_shown_for.as_ref() == Some(&game.state) {
+                    paint_moves(&painter, &layout, &game.state, p);
+                } else {
+                    self.moves_shown_for = None;
+                }
             }
         } else {
             let layout = BoardLayout::compute(
@@ -1870,11 +1964,14 @@ impl KlondikeApp {
 
     /// How many cards can legally move right now, with the stock apart: turning
     /// it over is nearly always possible and would hide that nothing else is.
-    fn valid_moves_panel(&self, ui: &mut Ui, p: &Palette) {
+    /// A click shows or hides these moves, listed here and drawn on the board.
+    fn valid_moves_panel(&mut self, ui: &mut Ui, p: &Palette) {
         let Some(game) = &self.game else {
             return;
         };
-        let count = card_move_count(&game.state);
+        let moves = card_moves(&game.state);
+        let count = moves.len();
+        let shown = count > 0 && self.moves_shown_for.as_ref() == Some(&game.state);
         let note = if game.won {
             "The game is won."
         } else if !game.state.stock.is_empty() {
@@ -1886,7 +1983,7 @@ impl KlondikeApp {
         } else {
             "The stock and the waste are empty."
         };
-        paper_frame(p).show(ui, |ui| {
+        let panel = paper_frame(p).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.label(theme::small_caps("Valid moves", 11.0, p.muted));
             ui.horizontal(|ui| {
@@ -1901,8 +1998,49 @@ impl KlondikeApp {
                     p.ink,
                 ));
             });
+            if shown {
+                for (index, mv) in moves.iter().enumerate() {
+                    ui.label(theme::body(
+                        format!("{}.  {}", index + 1, describe_move(&game.state, mv)),
+                        14.0,
+                        p.ink,
+                    ));
+                }
+                ui.add_space(4.0);
+            }
             ui.label(theme::body(note, 13.0, p.muted));
+            if count > 0 {
+                ui.label(theme::body(
+                    if shown {
+                        "Click here to hide the moves."
+                    } else {
+                        "Click here to show the moves."
+                    },
+                    13.0,
+                    p.ink,
+                ));
+            }
         });
+        if count == 0 {
+            return;
+        }
+        // Registered after the labels, so a click on the text counts too.
+        let rect = panel.response.rect;
+        let response = ui
+            .interact(rect, Id::new("valid_moves"), Sense::click())
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        if shown || response.hovered() {
+            ui.painter().rect_stroke(
+                rect,
+                CornerRadius::same(theme::RADIUS),
+                Stroke::new(2.0_f32, p.gold),
+                StrokeKind::Inside,
+            );
+        }
+        if response.clicked() {
+            self.moves_shown_for = if shown { None } else { Some(game.state.clone()) };
+            ui.ctx().request_repaint();
+        }
     }
 
     fn deal_summary(&mut self, ui: &mut Ui, p: &Palette) {
@@ -3363,12 +3501,43 @@ mod board_tests {
     fn valid_moves_count_cards_but_not_the_stock() {
         // The 6 goes onto the black 7, and the 7 onto the red 8.
         let mut state = state_with(&[&[card(6, HEARTS)], &[card(7, CLUBS)], &[card(8, DIAMONDS)]]);
-        assert_eq!(card_move_count(&state), 2);
+        assert_eq!(card_moves(&state).len(), 2);
         state.stock = vec![card(12, CLUBS)];
-        assert_eq!(card_move_count(&state), 2);
+        assert_eq!(card_moves(&state).len(), 2);
         // Once drawn, the Queen has nowhere to go.
         let drawn = apply(&state, &Move::Draw).unwrap();
-        assert_eq!(card_move_count(&drawn), 2);
+        assert_eq!(card_moves(&drawn).len(), 2);
+    }
+
+    #[test]
+    fn every_valid_move_can_be_drawn_on_the_board() {
+        // A run, an empty column, the waste and a foundation card coming back.
+        let mut state = state_with(&[
+            &[card(9, CLUBS), card(8, HEARTS), card(7, CLUBS)],
+            &[card(9, CLUBS)],
+            &[card(2, DIAMONDS), card(13, HEARTS)],
+            &[],
+            &[card(8, DIAMONDS)],
+            &[card(3, CLUBS)],
+        ]);
+        state.foundations[DIAMONDS as usize] = 1;
+        state.foundations[HEARTS as usize] = 2;
+        state.waste = vec![card(3, HEARTS)];
+        let layout = BoardLayout::compute(board_area(), &state, true);
+        let moves = card_moves(&state);
+        assert!(moves.contains(&Move::WasteToFoundation));
+        assert!(moves.contains(&Move::ColumnToColumn { src: 0, count: 2, dest: 1 }));
+        assert!(moves.contains(&Move::ColumnToColumn { src: 2, count: 1, dest: 3 }));
+        assert!(moves.contains(&Move::FoundationToColumn { suit: HEARTS as usize, dest: 5 }));
+        for mv in &moves {
+            let (from, to) = move_rects(&layout, &state, mv).expect("the move has a place");
+            assert_ne!(from, to);
+        }
+        let (from, to) =
+            move_rects(&layout, &state, &Move::ColumnToColumn { src: 0, count: 2, dest: 1 })
+                .unwrap();
+        assert_eq!(from.top(), layout.columns[0].cards[1].top());
+        assert_eq!(to, layout.columns[1].cards[0]);
     }
 
     #[test]
