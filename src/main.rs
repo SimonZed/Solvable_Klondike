@@ -1390,14 +1390,17 @@ fn draw_metrics(painter: &egui::Painter, rect: Rect, game: Option<&Game>, p: &Pa
 /// Legal moves that move a card, one for each destination. Drawing from the
 /// stock and turning the waste over are left out, and so is bringing a card back
 /// from a foundation: the rules allow it, but it is hardly ever an advantage.
+/// Empty columns are all alike, so a king gets only the first one.
 fn card_moves(state: &State) -> Vec<Move> {
+    let first_empty = state.columns.iter().position(|column| column.is_empty());
     legal_moves(state)
         .into_iter()
-        .filter(|mv| {
-            !matches!(
-                mv,
-                Move::Draw | Move::Recycle | Move::FoundationToColumn { .. }
-            )
+        .filter(|mv| match *mv {
+            Move::Draw | Move::Recycle | Move::FoundationToColumn { .. } => false,
+            Move::WasteToColumn(dest) | Move::ColumnToColumn { dest, .. } => {
+                !state.columns[dest].is_empty() || Some(dest) == first_empty
+            }
+            Move::WasteToFoundation | Move::ColumnToFoundation(_) => true,
         })
         .collect()
 }
@@ -3317,7 +3320,7 @@ impl Drop for KlondikeApp {
 #[cfg(test)]
 mod board_tests {
     use super::*;
-    use solvable_klondike::cards::{card, Card, CLUBS, DIAMONDS, HEARTS};
+    use solvable_klondike::cards::{card, Card, CLUBS, DIAMONDS, HEARTS, SPADES};
 
     fn state_with(columns: &[&[Card]]) -> State {
         let mut state = State::new_empty(DRAW_ONE);
@@ -3515,6 +3518,32 @@ mod board_tests {
         // Once drawn, the Queen has nowhere to go.
         let drawn = apply(&state, &Move::Draw).unwrap();
         assert_eq!(card_moves(&drawn).len(), 2);
+    }
+
+    #[test]
+    fn a_king_counts_once_however_many_columns_are_empty() {
+        // Columns 2 to 7 are empty; a king waits in column 1 and in the waste.
+        let mut state = state_with(&[&[card(2, DIAMONDS), card(13, HEARTS)]]);
+        state.waste = vec![card(13, CLUBS)];
+        let to_last = Move::ColumnToColumn { src: 0, count: 1, dest: 6 };
+        assert!(is_legal(&state, &to_last));
+        assert_eq!(
+            card_moves(&state),
+            vec![
+                Move::ColumnToColumn { src: 0, count: 1, dest: 1 },
+                Move::WasteToColumn(1),
+            ]
+        );
+    }
+
+    #[test]
+    fn equivalent_parents_are_both_counted() {
+        // The 6 can leave one black 7 for the other.
+        let state = state_with(&[&[card(7, CLUBS), card(6, HEARTS)], &[card(7, SPADES)]]);
+        assert_eq!(
+            card_moves(&state),
+            vec![Move::ColumnToColumn { src: 0, count: 1, dest: 1 }]
+        );
     }
 
     #[test]
