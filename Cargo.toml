@@ -3,6 +3,8 @@ name = "solvable-klondike"
 version = "1.0.0"
 edition = "2021"
 description = "Solvable Klondike - a Klondike solitaire game where every deal has a solution"
+license = "MIT"
+repository = "https://github.com/SimonZed/Solvable_Klondike"
 
 [lib]
 name = "solvable_klondike"

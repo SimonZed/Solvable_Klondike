@@ -1,8 +1,28 @@
 # Solvable Klondike
 
+> **Version 1.0.0** — See the [CHANGELOG](CHANGELOG.md).
+
 A local Klondike solitaire game where every deal is solvable. It is a native
 desktop application written in Rust with egui: there is no server, no account
 and no network call.
+
+![Solvable Klondike screenshot](docs/screenshot.png)
+
+## Download and play (Windows)
+
+1. Download `SolvableKlondike-v1.0.0-win64.zip` from the
+   [latest release](https://github.com/SimonZed/Solvable_Klondike/releases/latest).
+2. Extract the whole folder wherever you want.
+3. Double-click **`solvable-klondike.exe`**. There is nothing to install.
+
+It needs 64-bit Windows 10 or 11 and a graphics driver with OpenGL support. The
+executable is not code-signed, so Windows SmartScreen may show a warning: click
+**More info → Run anyway**.
+
+New to Klondike? Open **Tutorial** in the top bar.
+
+To uninstall, delete the folder and, if you wish, `%APPDATA%\SolvableKlondike`,
+which holds your games and statistics.
 
 ## The promise: only solvable deals
 
@@ -17,7 +37,7 @@ on the foundations can enter the pool or be dealt.
   deal, and a won deal never returns to the pool, even after a restart of the
   application, unless you reset all progress. You can still replay it by
   entering its number.
-- A numbered, random or imported position is verified on request; if no
+- A numbered or random deal is verified on request; if no
   solution is found within the search budget, the deal is refused rather than
   offered.
 - A failed search is reported as **uncertain**, not as proof that a deal is
@@ -58,8 +78,7 @@ presented as playable.
 - **Reset preferences**, a separate button with its own confirmation. It puts
   those preferences back to their defaults and leaves the won deals, the pool,
   the statistics and the game in progress alone.
-- Position export/import through the clipboard, using this application's own
-  position format. Numbered deals are reproducible with this application's
+- Numbered deals are reproducible with this application's
   generator (they are not Microsoft Klondike deal numbers).
 
 ## Build and run
@@ -77,6 +96,10 @@ Or build the executable:
 cargo build --release
 .\target\release\solvable-klondike.exe
 ```
+
+To make the ZIP to distribute, with its SHA-256 checksum, run `.\build.ps1` on
+Windows. It runs the tests, builds the executable and writes the package to
+`dist\`.
 
 The first launch already contains a small starter pack of solvable deals, so
 you can play immediately. The background solver then extends the pool and keeps
@@ -141,3 +164,10 @@ application itself, and the interface uses system fonts when available. The
 five pieces of background music are original, composed by Claude for this game:
 their notes are in `src/tunes.rs` and their sound is made in `src/music.rs`, with
 no recording or existing tune.
+
+## License
+
+Solvable Klondike is released under the **MIT license**; see the
+[LICENSE](LICENSE) file. The licenses of the open-source components contained in
+the Windows executable are in
+[THIRD-PARTY-LICENSES.txt](THIRD-PARTY-LICENSES.txt).
