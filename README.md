@@ -8,6 +8,12 @@ and no network call.
 
 ![Solvable Klondike screenshot](docs/screenshot.png)
 
+## Play online
+
+**[Play in your browser](https://simonzed.github.io/Solvable_Klondike_WEB/)** — on
+a computer, with nothing to install. The web version has its own
+[repository](https://github.com/SimonZed/Solvable_Klondike_WEB).
+
 ## Download and play (Windows)
 
 1. Download `SolvableKlondike-v1.0.0-win64.zip` from the
