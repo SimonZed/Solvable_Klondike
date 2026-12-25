@@ -1994,7 +1994,7 @@ impl KlondikeApp {
         let ui_builder = egui::UiBuilder::new().max_rect(controls);
         ui.scope_builder(ui_builder, |ui| {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if button(ui, "＋ New deal", true, p, 29.0).clicked() {
+                if button(ui, "+ New deal", true, p, 29.0).clicked() {
                     self.modal = Modal::NewDeal;
                     self.new_deal_error = None;
                 }
